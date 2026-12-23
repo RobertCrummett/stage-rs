@@ -978,6 +978,39 @@ fn resample_row(level: &Level, y: i64, weights: &[(usize, Vec<f32>)], out: &mut 
     }
 }
 
+/// The size a picture could be to be made ready to draw several times sooner,
+/// or `None` if it is already quick, or too small for it to matter.
+///
+/// Every smaller level is half the one above. A side that halves exactly takes
+/// [`halve`]; an odd one takes [`resample`], which weighs every pixel and is
+/// about ten times slower: 4095 x 4095 takes a second and 4096 x 4096 a tenth.
+///
+/// Both sides rounded up to a multiple of eight, and not merely to an even
+/// number: 4002 is even and halves to 2001. Three exact halvings leave a
+/// sixty-fourth of the pixels, where which way it goes no longer shows.
+///
+/// `None` as well above `max_dimension`, where a picture is reduced to an
+/// arbitrary size first and no padding helps.
+pub fn quicker_size(width: u32, height: u32, max_dimension: u32) -> Option<(u32, u32)> {
+    /// Fewer pixels than this the slow way are a few hundredths of a second.
+    const WORTH_SAYING: u64 = 1_500_000;
+
+    if width == 0 || height == 0 || width.max(height) > max_dimension {
+        return None;
+    }
+    let mut slowly = 0u64;
+    let (mut w, mut h) = (width, height);
+    while w > 1 && h > 1 {
+        if w % 2 == 1 || h % 2 == 1 {
+            slowly += u64::from(w) * u64::from(h);
+        }
+        (w, h) = (w / 2, h / 2);
+    }
+    let better = (width.next_multiple_of(8), height.next_multiple_of(8));
+    (slowly >= WORTH_SAYING && better != (width, height) && better.0.max(better.1) <= max_dimension)
+        .then_some(better)
+}
+
 /// A level of even width and height reduced to half each way: what
 /// [`resample`] makes of it, bit for bit, in a fraction of the time.
 ///
@@ -1121,6 +1154,28 @@ mod tests {
         let t = Texture::from_rgba8(64, 32, &gradient(64, 32)).unwrap();
         assert_eq!(t.source_size(), (64, 32));
         assert_eq!(t.size(), (64, 32));
+    }
+
+    #[test]
+    fn a_size_that_does_not_halve_is_told_one_that_does() {
+        let quicker = |w, h| quicker_size(w, h, DEFAULT_MAX_DIMENSION);
+        assert_eq!(quicker(4095, 4095), Some((4096, 4096)), "one pixel is enough");
+        assert_eq!(quicker(4095, 4096), Some((4096, 4096)), "one side is enough to be slow");
+        // Even, and slow all the same: it halves to 2001.
+        assert_eq!(quicker(4002, 4002), Some((4008, 4008)));
+        for (w, h) in [(4096, 4096), (4008, 4008), (3000, 2000), (1920, 1080)] {
+            assert_eq!(quicker(w, h), None, "{w} x {h} is quick already");
+        }
+        assert_eq!(quicker(701, 701), None, "too small to matter");
+        assert_eq!(quicker(5001, 5001), None, "reduced first, so padding is no help");
+        assert_eq!(quicker(0, 5000), None);
+        assert_eq!(quicker(u32::MAX, u32::MAX), None);
+        // Whatever is suggested is never itself complained about.
+        for side in 1200..=4096 {
+            if let Some((w, h)) = quicker(side, side) {
+                assert_eq!(quicker(w, h), None, "{side} was told {w}");
+            }
+        }
     }
 
     #[test]

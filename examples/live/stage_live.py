@@ -109,7 +109,11 @@ def series(name, points):
 
 
 def image(name, width, height, rgba):
-    """Send pixels: 8-bit straight RGBA, row-major from the top."""
+    """Send pixels: 8-bit straight RGBA, row-major from the top.
+
+    A large picture is ready to draw several times sooner if its width and
+    height are multiples of 8.
+    """
     if len(rgba) != width * height * 4:
         raise ValueError(f"expected {width * height * 4} bytes, got {len(rgba)}")
     _frame(_UPDATE_IMAGE, name, struct.pack("<II", width, height) + bytes(rgba))

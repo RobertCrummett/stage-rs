@@ -324,6 +324,16 @@ pub fn check(compiled: &Compiled, travels: &Travels<'_>, code: i32) -> i32 {
         }
     }
 
+    // Advice and not a fault, so under a heading of its own: the picture is the
+    // same either way, and it is the deck that opens sooner.
+    let slow = compiled.slow_figures(None);
+    if !slow.is_empty() {
+        println!("{} figure(s) slower to load than they need be:", slow.len());
+        for figure in &slow {
+            println!("  {figure}");
+        }
+    }
+
     // And whether it would survive being copied (§28, §57). Cheap: reads
     // metadata and font headers, not pixels.
     let manifest = stage_runtime::package::manifest(compiled);

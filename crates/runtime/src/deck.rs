@@ -1353,6 +1353,37 @@ impl Compiled {
         }
     }
 
+    /// Figures whose size makes them slow to get ready, and the size that would
+    /// not: on one slide, or in the whole deck. In a stable order.
+    ///
+    /// Only of figures already decoded, and only of files an author can export
+    /// again: not a picture inside an SVG, nor one a program sent, which is
+    /// told so when it sends it.
+    pub fn slow_figures(&self, slide: Option<usize>) -> Vec<String> {
+        let mut ids: Vec<_> = match slide {
+            Some(slide) => self.slides.get(slide).map(figures_of).into_iter().flatten().collect(),
+            None => self.textures.iter_ids().collect(),
+        };
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter(|id| !self.embedded.contains(id) && !self.given.contains(id))
+            .filter_map(|id| {
+                let size = self.textures.get(id)?.source_size();
+                Some(format!("{} {}", self.describe(id), self.size_advice(size)?))
+            })
+            .collect()
+    }
+
+    /// What to say about a picture of this size, if it is a slow one.
+    pub(crate) fn size_advice(&self, (width, height): (u32, u32)) -> Option<String> {
+        let (w, h) =
+            stage_render::texture::quicker_size(width, height, self.textures.max_dimension())?;
+        Some(format!(
+            "is {width} x {height}, which is slow to get ready to draw; {w} x {h} would be \
+             several times quicker"
+        ))
+    }
+
     /// Whether a figure shows what a program sent rather than its file.
     pub fn is_given(&self, id: stage_core::ResourceId) -> bool {
         self.given.contains(&id)

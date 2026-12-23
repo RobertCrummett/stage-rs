@@ -1339,3 +1339,58 @@ fn stopping_several_programs_takes_as_long_as_stopping_one() {
     // One after another is three seconds of grace alone.
     assert!(took < std::time::Duration::from_millis(2500), "took {took:?}");
 }
+
+#[test]
+fn a_program_is_told_once_that_its_pictures_are_a_slow_size() {
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    let deck = model_deck();
+    if deck.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(deck);
+    session.attach(solver(
+        python,
+        "slow-size",
+        &[
+            "import time",
+            "live.wait_for_hello()",
+            "for side in (1600, 1601, 1601, 1603):",
+            "    live.image('model', side, side, bytes(side * side * 4))",
+            "    time.sleep(0.2)",
+            "live.log('sent')",
+            "live.read_message()",
+        ],
+    ));
+    let said = until_said(&mut session, "sent");
+    let advice: Vec<_> = said.iter().filter(|line| line.contains("1608 x 1608")).collect();
+    assert_eq!(advice.len(), 1, "{said:?}");
+    assert!(advice[0].contains("\"model\" is 1601 x 1601"), "{said:?}");
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_figure_of_a_slow_size_is_named_until_a_program_draws_it() {
+    // 2424 x 2145: one side halves and the other does not.
+    let mut deck = compile(content![
+        place(Top + Left).body(live("model", image("spiral.png").width(inches(6.0)))),
+        place(Bottom + Left).body(image("terrain.png").width(inches(3.0))),
+    ]);
+    if deck.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    deck.finish_loading();
+    let slow = deck.slow_figures(None);
+    assert_eq!(slow.len(), 1, "{slow:?}");
+    assert!(slow[0].starts_with("spiral.png is 2424 x 2145"), "{slow:?}");
+    assert!(slow[0].contains("2424 x 2152"), "{slow:?}");
+    assert_eq!(deck.slow_figures(Some(0)), slow);
+    assert!(deck.slow_figures(Some(9)).is_empty());
+
+    deck.set_live("model", &picture(32, RED)).expect("a region");
+    assert!(deck.slow_figures(None).is_empty(), "the file is not what it shows");
+}

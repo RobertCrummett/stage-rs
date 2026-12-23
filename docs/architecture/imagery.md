@@ -332,6 +332,29 @@ drawable. Nothing is ever forgotten outright, because a slide showing a blur is
 one the audience reads as loading and a slide showing nothing is one they read
 as broken.
 
+#### Sizes that do not halve
+
+Each smaller level is half the one above. Where both sides are even that is a
+simple average; where one is odd, every pixel is weighed, about ten times
+slower. Measured, for all the levels of one picture:
+
+| size | time | | size | time |
+|---|---|---|---|---|
+| 4095 x 4095 | 1011 ms | | 4096 x 4096 | 112 ms |
+| 4002 x 4002 | 286 ms | | 4008 x 4008 | 118 ms |
+| 3001 x 2001 | 344 ms | | 3000 x 2000 | 43 ms |
+
+So the author is told (`texture::quicker_size`), with the size to use: by
+`check`, by the `D` overlay for the slide showing, and in the terminal the first
+time a live program sends one. The suggestion is a **multiple of eight**, not
+one more pixel. One is often enough, but 4001 padded to 4002 halves to 2001.
+
+It is advice, and says so by not being a diagnostic: the picture drawn is the
+same. Small pictures are not mentioned, nor any over the 4096 cap, which are
+reduced to an arbitrary size first. Export at the suggested size where possible.
+**Padding a figure that is on a plane changes what it covers**, so its `extent`
+has to grow by the same pixels.
+
 ### `stage_runtime::detail`
 
 The decision, which needs the camera and the scene together and so belongs in

@@ -667,6 +667,8 @@ pub struct Session {
     /// loop and printed, so by the time a presenter wants to know what a program
     /// said it has gone to a terminal behind the window.
     spoken: Vec<std::collections::VecDeque<String>>,
+    /// Regions whose program has been told its pictures are a slow size.
+    advised: std::collections::HashSet<String>,
     /// What the programs that follow the pointer were last told: the plane and
     /// where on it, the plane empty and the place `None` when the pointer was
     /// over no figure on one. `None` before anything has been told.
@@ -780,6 +782,7 @@ impl Session {
             presenting,
             video_faults: std::collections::HashSet::new(),
             spoken: Vec::new(),
+            advised: std::collections::HashSet::new(),
             pointer_told: None,
             grab: None,
             grab_decided: false,
@@ -3117,8 +3120,15 @@ impl Session {
             }
             match report {
                 Report::Message(Message::Update { target, value }) => {
+                    let advice = self.advice_on(&target, &value);
                     match self.send_live(&target, value) {
-                        Ok(did) => changed |= did,
+                        Ok(did) => {
+                            changed |= did;
+                            if let Some(advice) = advice {
+                                self.advised.insert(target);
+                                said.push((from, advice));
+                            }
+                        }
                         Err(problem) => said.push((from, problem)),
                     }
                 }
@@ -3175,6 +3185,17 @@ impl Session {
         self.settle_rebuilt();
         self.settle_plots();
         changed
+    }
+
+    /// What to tell whoever wrote a program about the size of the pictures it
+    /// sends. Once for each region: a solver sends the same size every time.
+    fn advice_on(&self, target: &str, value: &stage_live::Value) -> Option<String> {
+        let stage_live::Value::Image { width, height, .. } = value else { return None };
+        if self.advised.contains(target) {
+            return None;
+        }
+        let advice = self.deck.size_advice((*width, *height))?;
+        Some(format!("the picture for \"{target}\" {advice}"))
     }
 
     /// [`Session::update_live`] for what a program sent while a talk is going

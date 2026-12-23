@@ -289,6 +289,11 @@ pub fn report(
             lines.push(format!("? and {} more -- see `check`", notes.len() - 2));
         }
     }
+    let slow = session.deck.slow_figures(Some(session.slide()));
+    lines.extend(slow.iter().take(2).map(|figure| format!("? {figure}")));
+    if slow.len() > 2 {
+        lines.push(format!("? and {} more like that -- see `check`", slow.len() - 2));
+    }
     lines
 }
 
