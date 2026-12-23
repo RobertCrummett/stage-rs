@@ -1379,8 +1379,8 @@ impl Compiled {
         let (w, h) =
             stage_render::texture::quicker_size(width, height, self.textures.max_dimension())?;
         Some(format!(
-            "is {width} x {height}, which is slow to get ready to draw; {w} x {h} would be \
-             several times quicker"
+            "is {width} x {height}, which is slow to get ready to draw; {w} x {h} would take \
+             less than half the time"
         ))
     }
 

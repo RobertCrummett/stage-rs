@@ -978,7 +978,7 @@ fn resample_row(level: &Level, y: i64, weights: &[(usize, Vec<f32>)], out: &mut 
     }
 }
 
-/// The size a picture could be to be made ready to draw several times sooner,
+/// The size a picture could be to be made ready to draw in under half the time,
 /// or `None` if it is already quick, or too small for it to matter.
 ///
 /// Every smaller level is half the one above. A side that halves exactly takes
