@@ -332,7 +332,7 @@ impl Deck {
     /// A deck that ships its typefaces (§28) points here.
     #[must_use]
     pub fn font_directory(mut self, directory: impl Into<PathBuf>) -> Self {
-        self.fonts.directories.insert(0, directory.into());
+        self.fonts.asked.insert(0, directory.into());
         self
     }
 
@@ -662,7 +662,8 @@ impl Deck {
             "fonts" => {
                 let mut directories: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();
                 if directories.is_empty() {
-                    directories = self.fonts.directories.clone();
+                    directories = self.fonts.asked.clone();
+                    directories.extend(self.fonts.directories.iter().cloned());
                     directories.extend(stage_platform::system_directories());
                 }
                 driver::fonts(&directories)

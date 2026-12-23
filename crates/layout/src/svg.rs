@@ -40,7 +40,7 @@ pub fn lower(
     document: &Document,
     origin: Point,
     size: Size,
-    register: &mut dyn FnMut(&[u8]) -> Option<stage_core::ResourceId>,
+    register: &mut dyn FnMut(&std::sync::Arc<[u8]>) -> Option<stage_core::ResourceId>,
 ) -> (NodeId, LowerStats) {
     let root = scene.add_group(parent);
     // Position, then fit. A figure is authored in its own units and drawn at
@@ -60,7 +60,7 @@ fn lower_group(
     parent: NodeId,
     group: &Group,
     stats: &mut LowerStats,
-    register: &mut dyn FnMut(&[u8]) -> Option<stage_core::ResourceId>,
+    register: &mut dyn FnMut(&std::sync::Arc<[u8]>) -> Option<stage_core::ResourceId>,
 ) {
     // Iterative rather than recursive: a figure nesting groups a thousand deep
     // is legal, the XML parser accepts it up to its own cap, and a stack
@@ -146,7 +146,7 @@ mod tests {
     fn place(document: &Document, size: Size) -> (Scene, LowerStats) {
         let mut scene = Scene::new();
         let mut counter = 0u32;
-        let mut register = |_: &[u8]| {
+        let mut register = |_: &std::sync::Arc<[u8]>| {
             counter += 1;
             std::num::NonZeroU32::new(counter).map(stage_core::ResourceId::from_raw)
         };
@@ -194,7 +194,7 @@ mod tests {
                 <rect width="5" height="5" fill="#FF0000"/></svg>"##,
         );
         let mut scene = Scene::new();
-        let mut register = |_: &[u8]| None;
+        let mut register = |_: &std::sync::Arc<[u8]>| None;
         let (_, stats) = lower(
             &mut scene,
             None,

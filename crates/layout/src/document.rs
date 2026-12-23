@@ -390,7 +390,14 @@ struct Renderer<'a> {
     /// first, so what remains is the outermost block's. A list reads it to
     /// put its marker on the item's first baseline (see `Line::first_down`).
     first_down: Abs,
+    /// How far below its top the block just laid out has its first baseline,
+    /// if anything on its first line has one (see `Line::first_base`).
+    first_base: Option<Abs>,
 }
+
+/// Where a number that is not one comes from.
+const NOT_A_NUMBER: &str = "a value computed from data is a NaN when something was divided by \
+                            nothing, and infinite when it was too large";
 
 /// How deep layout will descend into content before it stops and says so.
 ///
@@ -537,6 +544,7 @@ impl<'a> Renderer<'a> {
             measured: std::collections::HashMap::new(),
             fresh_measures: false,
             first_down: Abs::ZERO,
+            first_base: None,
         }
     }
 }
@@ -609,6 +617,44 @@ impl Renderer<'_> {
             self.diagnostics.push(diagnostic);
         }
         Abs::ZERO
+    }
+
+    /// How far a placement is moved, or nowhere if that is not a number.
+    ///
+    /// `usable` without its other half: an offset may be negative. One that
+    /// was a NaN put the whole placement nowhere, and `check` called the slide
+    /// clean (§34).
+    fn somewhere(&mut self, value: Abs, which: &str, wrote: &Option<stage_core::Origin>) -> Abs {
+        if value.is_finite() {
+            return value;
+        }
+        if !self.measuring {
+            let where_ = wrote.as_ref().map_or_else(String::new, |o| format!(" at {o}"));
+            self.diagnostics.push(
+                Diagnostic::error(
+                    Span::DETACHED,
+                    format!("the distance {which} given to `place`{where_} is not a number"),
+                )
+                .with_note(format!("it came to {}; it was not moved {which}", value.to_pt()))
+                .with_help(NOT_A_NUMBER),
+            );
+        }
+        Abs::ZERO
+    }
+
+    /// The same for a number with no unit, with what to use instead.
+    fn a_number(&mut self, value: f64, what: &str, instead: f64) -> f64 {
+        if value.is_finite() {
+            return value;
+        }
+        if !self.measuring {
+            self.diagnostics.push(
+                Diagnostic::error(Span::DETACHED, format!("{what} must be a number"))
+                    .with_note(format!("it came to {value}"))
+                    .with_help(NOT_A_NUMBER),
+            );
+        }
+        instead
     }
 
     /// The size an em is, where this style is in force.
@@ -840,6 +886,7 @@ impl Renderer<'_> {
         self.flowing(scene, parent, content, frame, style, &mut pen, &mut line_height, &mut line);
         line.finish(scene, frame, align, pen.x);
         self.first_down = line.first_down.unwrap_or(Abs::ZERO);
+        self.first_base = line.first_base;
         // The space the flow *claimed*, which is not the same as the space its
         // ink happens to occupy. See `measure_content`.
         Size::new(line.widest, pen.y + line_height)
@@ -987,7 +1034,8 @@ impl Renderer<'_> {
                         flow.clear();
                     }
                     let group = scene.add_group(parent);
-                    scene.set_opacity(group, *alpha as f32);
+                    let alpha = self.a_number(*alpha, "an opacity", 1.0);
+                    scene.set_opacity(group, alpha as f32);
                     self.lay_out(scene, Some(group), body, frame, style);
                 }
                 // A link is a wrapper like the two above, and was left out of
@@ -1083,11 +1131,14 @@ impl Renderer<'_> {
         // or a plot is measured by asking it.
         let drawn_first = matches!(item, Item::Box { .. });
         let mut held = None;
+        let mut first_base = None;
         let size = if drawn_first {
             let group = scene.add_group(Some(line.group));
+            self.first_base = None;
             let size = self
                 .positioned(scene, Some(group), item, frame.at(frame.origin, frame.size), style)
                 .unwrap_or_default();
+            first_base = self.first_base.take();
             held = Some(group);
             size
         } else {
@@ -1130,11 +1181,9 @@ impl Renderer<'_> {
         // A line grows upward by moving its own baseline *down*, which is what
         // every typesetter does and what `Line::rises` records. The relative
         // positions inside the line are untouched; the whole line sits lower.
-        let shift = match self.item_baseline(item, style) {
-            Some(ascent) => self.cap_height(&merged) - ascent,
-            None => Abs::ZERO,
-        };
-        line.rises(-shift);
+        let cap = self.cap_height(&merged);
+        let ascent = self.item_baseline(item, style);
+        let shift = ascent.map_or(Abs::ZERO, |ascent| cap - ascent);
         // Its own group, so that a line which centres its contents can move
         // this one without moving the words beside it.
         let held = match held {
@@ -1178,14 +1227,28 @@ impl Renderer<'_> {
                     )
                 };
                 let group = scene.add_group(Some(line.group));
+                self.first_base = None;
                 self.positioned(scene, Some(group), item, at, style);
+                first_base = self.first_base.take();
                 group
             }
         };
         line.hold(held, size.height + shift);
+        // What it has been hung by, so that the line can hang it lower if
+        // something larger turns out to share it. An equation by its own
+        // baseline; words that were only named, linked or faded by the first
+        // of theirs, since naming a thing must not move it (§16). A figure, a
+        // box and a list have none, and stay with their tops on the line.
+        match (ascent, first_base) {
+            (Some(ascent), _) => line.based(held, cap, ascent, size.height - ascent),
+            (None, Some(base)) if is_only_named(item) => {
+                line.based(held, base, base, size.height - base);
+            }
+            _ => {}
+        }
 
         *pen = Point::new(pen.x + size.width, pen.y);
-        *line_height = (*line_height).max(size.height + shift);
+        *line_height = (*line_height).max(size.height + shift).max(line.depth());
     }
 
     /// How far below the top of its own box an item's baseline sits.
@@ -1337,6 +1400,7 @@ impl Renderer<'_> {
                             Abs::ZERO,
                             pen.y + rise + line_height + self.leading(&merged),
                         );
+                        line_height = cap;
                     }
                     // Its own group, so the runtime can set it again without
                     // disturbing anything else on the line.
@@ -1344,6 +1408,8 @@ impl Renderer<'_> {
                     let at = Point::new(frame.origin.x + pen.x, frame.origin.y + pen.y + cap);
                     self.draw_text(scene, Some(group), &text, &merged, at);
                     line.hold_text(cap);
+                    line.based(group, cap, cap, Abs::ZERO);
+                    line_height = line_height.max(line.depth());
                     if !self.measuring {
                         let here = Frame {
                             origin: Point::new(frame.origin.x + pen.x, frame.origin.y + pen.y),
@@ -1474,12 +1540,16 @@ impl Renderer<'_> {
         // resolution to reconcile. The width and the height arrive resolved and
         // already checked; see the `Item::Image` arm.
         let size = fit(figure.size, None, width, height);
-        let mut index = 0usize;
+        // One key for one picture, however many times the figure uses it.
+        let mut seen: Vec<std::sync::Arc<[u8]>> = Vec::new();
         let assets = &mut *self.assets;
-        let mut register = |data: &[u8]| {
-            let key = format!("{path}#{index}");
-            index += 1;
-            assets.embedded(&key, data)
+        let mut register = |data: &std::sync::Arc<[u8]>| {
+            let known = seen.iter().position(|other| std::sync::Arc::ptr_eq(other, data));
+            let index = known.unwrap_or_else(|| {
+                seen.push(std::sync::Arc::clone(data));
+                seen.len() - 1
+            });
+            assets.embedded(&format!("{path}#{index}"), data)
         };
         let (root, stats) =
             crate::svg::lower(scene, parent, figure, frame.origin, size, &mut register);
@@ -1598,6 +1668,9 @@ impl Renderer<'_> {
         // did not fit, and a rule is not drawn under a space nobody sees.
         let mut rule_from = pen.x;
         let mut inked_to: Option<Abs> = None;
+        // What this run puts on the line it is on, so that it can be moved to
+        // the baseline of something larger beside it.
+        let mut before = children_of(scene, line.group);
         // Wrap at word boundaries, which is where a reader expects a break and
         // the only place breaking is free.
         //
@@ -1626,6 +1699,7 @@ impl Renderer<'_> {
                 {
                     self.draw_underline(scene, line.group, merged, frame, rule_from, to, pen.y);
                 }
+                line.based_from(scene, before, cap);
                 // The word that did not fit starts the next line, and is inked
                 // just below, so only where the rule starts needs resetting.
                 rule_from = Abs::ZERO;
@@ -1638,6 +1712,12 @@ impl Renderer<'_> {
                 // right-placed box flies off to the right on its own.
                 line.claim(align);
                 *pen = Point::new(Abs::ZERO, pen.y + rise + *line_height + leading);
+                // The new line is as tall as what is on it. It kept the height
+                // of the one before, so one large word opened up every line
+                // after it to the end of the paragraph.
+                *line_height = cap;
+                line.hold_text(cap);
+                before = children_of(scene, line.group);
             }
             // The baseline sits a cap-height below the top of the line, not
             // a full size: the line's box is the visible band of the type, and
@@ -1655,6 +1735,8 @@ impl Renderer<'_> {
         if underline && pen.x > rule_from {
             self.draw_underline(scene, line.group, merged, frame, rule_from, pen.x, pen.y);
         }
+        line.based_from(scene, before, cap);
+        *line_height = (*line_height).max(line.depth());
     }
 
     /// Draws the rule under an underlined run.
@@ -2330,8 +2412,10 @@ impl Renderer<'_> {
                 // which is what `em`'s own documentation says of it. It used to
                 // be dropped here -- `at(em(2.0), em(1.0))` moved nothing.
                 let em = self.em(style);
-                let offset =
-                    (dx.resolve_with(frame.size.width, em), dy.resolve_with(frame.size.height, em));
+                let offset = (
+                    self.somewhere(dx.resolve_with(frame.size.width, em), "across", wrote),
+                    self.somewhere(dy.resolve_with(frame.size.height, em), "down", wrote),
+                );
                 let origin = Point::new(anchor.x + offset.0, anchor.y + offset.1);
                 // Lay out in the space that is actually *available* from that
                 // origin, not in the measured size. Using the measurement would
@@ -2568,7 +2652,7 @@ impl Renderer<'_> {
                     ("inset", Some(&mut inset)),
                 ] {
                     let Some(value) = value else { continue };
-                    if *value >= Abs::ZERO {
+                    if *value >= Abs::ZERO && value.is_finite() {
                         continue;
                     }
                     // Said once. Measuring lays the same box out again, and a
@@ -2578,11 +2662,19 @@ impl Renderer<'_> {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 Span::DETACHED,
-                                format!("a box's {what} cannot be negative"),
+                                if value.is_finite() {
+                                    format!("a box's {what} cannot be negative")
+                                } else {
+                                    format!("a box's {what} must be a finite length")
+                                },
                             )
                             .with_note(format!(
-                                "it came to {:.3}in; the box was drawn with none",
-                                value.to_inches()
+                                "it came to {}; the box was drawn with none",
+                                if value.is_finite() {
+                                    format!("{:.3}in", value.to_inches())
+                                } else {
+                                    value.to_pt().to_string()
+                                }
                             ))
                             .with_help("give it zero or more, or leave it out to fit the contents"),
                         );
@@ -2784,6 +2876,7 @@ impl Renderer<'_> {
             }
             Item::Rotate { degrees, body } => {
                 let group = scene.add_group(parent);
+                let degrees = &self.a_number(*degrees, "a rotation", 0.0);
                 // About the content's own centre, not the container's. They are
                 // the same only when the content fills the container, and a
                 // placed figure never does: a placement's frame runs from
@@ -2903,7 +2996,8 @@ impl Renderer<'_> {
                     // first line actually took; a line of plain words takes
                     // none, and its marker is where it always was.
                     let marker = &markers[index];
-                    let at = Point::new(frame.origin.x, frame.origin.y + y + cap + self.first_down);
+                    let base = self.first_base.unwrap_or(cap + self.first_down);
+                    let at = Point::new(frame.origin.x, frame.origin.y + y + base);
                     self.draw_text(scene, Some(group), marker, &merged, at);
                     y += height.height.max(step);
                     if index + 1 < items.len() {
@@ -2920,7 +3014,8 @@ impl Renderer<'_> {
             }
             Item::Faded { alpha, body } => {
                 let group = scene.add_group(parent);
-                scene.set_opacity(group, *alpha as f32);
+                let alpha = self.a_number(*alpha, "an opacity", 1.0);
+                scene.set_opacity(group, alpha as f32);
                 self.lay_out(scene, Some(group), body, frame, style);
             }
             Item::Tagged { name, body, origin } => {
@@ -2967,6 +3062,12 @@ impl Renderer<'_> {
                 let mut points = vec![*start];
                 for segment in segments {
                     points.extend(segment.points());
+                }
+                // One coordinate that is not a number has no extent and makes a
+                // path no renderer will draw, so it is said and nothing is.
+                if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                    self.a_number(f64::NAN, "a point of a path", 0.0);
+                    return None;
                 }
                 let (min_x, max_x) = extent(points.iter().map(|p| p.x));
                 let (min_y, max_y) = extent(points.iter().map(|p| p.y));
@@ -3474,13 +3575,28 @@ struct Line {
     text: Abs,
     /// How tall the line turned out to be, recorded as it is built.
     height: Abs,
-    /// How far above the line's nominal top anything on it reaches.
+    /// Everything on the line that has a baseline, and how far below the
+    /// line's top it was drawn with it.
     ///
-    /// Only inline mathematics taller than a capital produces this, and the
-    /// answer is not to let it overlap the line above: the whole line is moved
-    /// down by this much when it is placed, so the tall thing ends up exactly
-    /// at the top and the baseline it shares with the words moves with it.
-    rise: Abs,
+    /// A run is drawn as if it were alone, a capital's height down. Beside
+    /// something larger that is too high -- small words hung from the top of
+    /// the large one, like washing -- and how large the largest is cannot be
+    /// known until the line is closed. `sit` puts them all on `base` then.
+    based: Vec<(stage_core::NodeId, Abs)>,
+    /// How far below the line's top its baseline is: the most of those.
+    base: Abs,
+    /// The highest anything reaches above its own baseline.
+    ///
+    /// Only inline mathematics taller than a capital reaches past `base`, and
+    /// the answer is not to let it overlap the line above: the whole line is
+    /// moved down by the difference when it is placed, so the tall thing ends
+    /// up exactly at the top and the baseline it shares moves with it.
+    ascent: Abs,
+    /// The lowest anything with a baseline reaches below it.
+    descent: Abs,
+    /// Where the block's first line had its baseline, if it had one. Carried
+    /// across breaks like `first_down`.
+    first_base: Option<Abs>,
     /// How far the block's *first* line was moved down when it was closed.
     ///
     /// Carried across breaks like `widest`, because it describes the block: it
@@ -3502,17 +3618,41 @@ impl Line {
             items: Vec::new(),
             text: Abs::ZERO,
             height: Abs::ZERO,
-            rise: Abs::ZERO,
+            based: Vec::new(),
+            base: Abs::ZERO,
+            ascent: Abs::ZERO,
+            descent: Abs::ZERO,
+            first_base: None,
             first_down: None,
         }
     }
 
-    /// Records that something reaches `rise` above the line's nominal top.
-    ///
-    /// Negative and zero amounts are nothing to record, which is every line
-    /// that has no inline mathematics on it and most of those that do.
-    fn rises(&mut self, rise: Abs) {
-        self.rise = self.rise.max(rise);
+    /// Records something drawn with its baseline `base` below the line's top,
+    /// reaching `ascent` above that baseline and `descent` below it.
+    fn based(&mut self, node: stage_core::NodeId, base: Abs, ascent: Abs, descent: Abs) {
+        self.based.push((node, base));
+        self.base = self.base.max(base);
+        self.ascent = self.ascent.max(ascent);
+        self.descent = self.descent.max(descent);
+    }
+
+    /// The same for a run of words, which is whatever the line's group has
+    /// gained since it held `before` children.
+    fn based_from(&mut self, scene: &Scene, before: usize, cap: Abs) {
+        let Some(group) = scene.get(self.group) else { return };
+        for &node in group.children.iter().skip(before) {
+            self.based(node, cap, cap, Abs::ZERO);
+        }
+    }
+
+    /// How far below the line's top the lowest thing on its baseline reaches.
+    fn depth(&self) -> Abs {
+        self.base + self.descent
+    }
+
+    /// How far above the line's nominal top anything on it reaches.
+    fn rise(&self) -> Abs {
+        (self.ascent - self.base).max(Abs::ZERO)
     }
 
     /// Records the alignment in force, if this line has none yet.
@@ -3548,6 +3688,18 @@ impl Line {
     /// carries it, so each item moves by the difference between its offset and
     /// the text's.
     fn sit(&self, scene: &mut Scene) -> Abs {
+        let lower = |scene: &mut Scene, node, by: Abs| {
+            if by != Abs::ZERO {
+                let was = scene.get(node).map_or(Transform::IDENTITY, |n| n.transform);
+                scene.set_transform(node, Transform::translate(Abs::ZERO, by).pre_concat(was));
+            }
+        };
+        for (node, base) in &self.based {
+            // An item is placed against the line below when the deck says how.
+            if self.valign.is_none() || !self.items.iter().any(|(item, _)| item == node) {
+                lower(scene, *node, self.base - *base);
+            }
+        }
         let Some(valign) = self.valign else { return Abs::ZERO };
         let offset = |height: Abs| match valign {
             VAlign::Top => Abs::ZERO,
@@ -3581,11 +3733,16 @@ impl Line {
         fallback: HAlign,
         end: Abs,
     ) -> Abs {
-        let down = self.sit(scene) + self.rise;
+        let down = self.sit(scene) + self.rise();
+        let base = (self.base > Abs::ZERO).then_some(down + self.base);
         align_line(scene, self.group, frame, self.align.unwrap_or(fallback), self.start, end, down);
-        let (widest, rise) = (self.widest.max(end - self.start), self.rise);
+        let (widest, rise) = (self.widest.max(end - self.start), self.rise());
+        // Of the first line, whatever that has: a figure's has no baseline, and
+        // the second line's is not the block's.
+        let first_base = if self.first_down.is_some() { self.first_base } else { base };
         let first_down = self.first_down.unwrap_or(down);
         *self = Self::new(scene, parent, Abs::ZERO);
+        self.first_base = first_base;
         self.widest = widest;
         self.first_down = Some(first_down);
         rise
@@ -3594,10 +3751,32 @@ impl Line {
     /// Aligns this line without starting another.
     fn finish(&mut self, scene: &mut Scene, frame: Frame, fallback: HAlign, end: Abs) {
         self.widest = self.widest.max(end - self.start);
-        let down = self.sit(scene) + self.rise;
+        let down = self.sit(scene) + self.rise();
+        let base = (self.base > Abs::ZERO).then_some(down + self.base);
         align_line(scene, self.group, frame, self.align.unwrap_or(fallback), self.start, end, down);
-        self.first_down.get_or_insert(down);
+        if self.first_down.is_none() {
+            self.first_down = Some(down);
+            self.first_base = base;
+        }
     }
+}
+
+/// Whether an item is words that were only given a name, a link, a style or an
+/// opacity: something that sits on a line as those words would.
+fn is_only_named(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Tagged { .. }
+            | Item::Link { .. }
+            | Item::Faded { .. }
+            | Item::Styled { .. }
+            | Item::Live(_)
+    )
+}
+
+/// How many children a node has.
+fn children_of(scene: &Scene, node: stage_core::NodeId) -> usize {
+    scene.get(node).map_or(0, |node| node.children.len())
 }
 
 /// Shifts a finished line to its container's alignment.

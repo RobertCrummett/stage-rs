@@ -249,6 +249,9 @@ pub struct FontRequest {
     pub emoji: Vec<String>,
     /// Directories to search before the system ones.
     pub directories: Vec<PathBuf>,
+    /// Directories the deck named, searched before those, and reported when
+    /// they are not there. `directories` are places fonts *may* be.
+    pub asked: Vec<PathBuf>,
 }
 
 impl Default for FontRequest {
@@ -264,6 +267,7 @@ impl Default for FontRequest {
             emoji: [stage_platform::colour_emoji_families(), stage_platform::fallback_families()]
                 .concat(),
             directories: bundled_directories(),
+            asked: Vec::new(),
         }
     }
 }
@@ -351,7 +355,22 @@ impl Compiled {
 
         // The font bytes live exactly as long as this function. See the module
         // note on why nothing that outlives it borrows them.
-        let mut directories = request.directories.clone();
+        for asked in &request.asked {
+            if !asked.is_dir() {
+                diagnostics.push(
+                    stage_core::Diagnostic::warning(
+                        Span::DETACHED,
+                        format!("there is no font directory {}", asked.display()),
+                    )
+                    .with_help(
+                        "a relative path is from where the deck is run; \
+                         `deck_root!().join(..)` is from where the deck is",
+                    ),
+                );
+            }
+        }
+        let mut directories = request.asked.clone();
+        directories.extend(request.directories.iter().cloned());
         directories.extend(stage_platform::system_directories());
         let library = Library::scan(&directories);
 
@@ -1284,11 +1303,17 @@ impl Compiled {
             return false;
         }
         let page = self.page.clone();
-        let mut assets = FileAssets::new(self.root.clone());
+        let mut assets = FileAssets::with_cache(
+            self.root.clone(),
+            std::mem::take(&mut self.resources),
+            std::mem::take(&mut self.sizes),
+        );
         let drawn = with_faces(&self.faces, |fonts| {
             replot(scene, &slot, view, &page, fonts, &mut assets);
         })
         .is_some();
+        self.resources = std::mem::take(&mut assets.resources);
+        self.sizes = std::mem::take(&mut assets.sizes);
         if drawn && let Some(name) = &slot.plot.name {
             self.relocate(slide, Some(name));
         }
@@ -1335,10 +1360,16 @@ impl Compiled {
             let slot = slot.clone();
             let Some(scene) = self.slides.get_mut(slide) else { return };
             let page = self.page.clone();
-            let mut assets = FileAssets::new(self.root.clone());
+            let mut assets = FileAssets::with_cache(
+                self.root.clone(),
+                std::mem::take(&mut self.resources),
+                std::mem::take(&mut self.sizes),
+            );
             with_faces(&self.faces, |fonts| {
                 replot(scene, &slot, &stage_doc::plot::View::WHOLE, &page, fonts, &mut assets);
             });
+            self.resources = std::mem::take(&mut assets.resources);
+            self.sizes = std::mem::take(&mut assets.sizes);
         }
     }
 

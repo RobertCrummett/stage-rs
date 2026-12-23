@@ -340,7 +340,21 @@ impl Canvas {
         if half_width <= 0.0 {
             return;
         }
-        let contours = path.flatten(transform, self.tolerance);
+        let region = match clip {
+            Some(c) => self.bounds().intersect(c.bounds()),
+            None => self.bounds(),
+        };
+        let contours = stage_core::stroke::reaching(
+            path.flatten(transform, self.tolerance),
+            stroke,
+            half_width,
+            [
+                region.min.x.to_pt(),
+                region.min.y.to_pt(),
+                region.max.x.to_pt(),
+                region.max.y.to_pt(),
+            ],
+        );
         let stamps = stroke_contours(&contours, stroke, half_width, self.tolerance);
 
         // The stamps overlap by construction, so the fill rule is forced rather

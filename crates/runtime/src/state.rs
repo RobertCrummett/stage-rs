@@ -597,12 +597,27 @@ fn apply_change(
     match change {
         Change::Show(_) => state.visible = true,
         Change::Hide(_) => state.visible = false,
-        Change::Dim { opacity, .. } => state.opacity = *opacity as f32,
-        Change::Shift { dx, dy, .. } => {
-            let shift = Transform::translate(
-                dx.resolve_with(page.width, text_size),
-                dy.resolve_with(page.height, text_size),
-            );
+        Change::Dim { name, opacity } => {
+            if opacity.is_finite() {
+                state.opacity = *opacity as f32;
+            } else {
+                diagnostics.warning(
+                    Span::DETACHED,
+                    format!("a step dims \"{name}\" to {opacity}, which is not a number; it was left as it was"),
+                );
+            }
+        }
+        Change::Shift { name, dx, dy } => {
+            let dx = dx.resolve_with(page.width, text_size);
+            let dy = dy.resolve_with(page.height, text_size);
+            if !(dx.is_finite() && dy.is_finite()) {
+                diagnostics.warning(
+                    Span::DETACHED,
+                    format!("a step moves \"{name}\" by something that is not a number; it was left where it was"),
+                );
+                return;
+            }
+            let shift = Transform::translate(dx, dy);
             state.transform = in_page_space(scene, id, state.transform, shift);
         }
         Change::Scale { name, factor } => {

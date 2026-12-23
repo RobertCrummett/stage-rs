@@ -22,8 +22,7 @@ const EM: f64 = 24.0;
 
 /// The system's Arial, or `None` where there is not one.
 fn faces() -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/arial.ttf")).ok()
+    stage_testkit::system_font("arial.ttf")
 }
 
 /// Says, on the way out, that a test stood down rather than passed.
@@ -575,4 +574,70 @@ fn a_video_that_will_not_open_is_told_it_may_be_a_file() {
         .find(|(m, _)| m.contains("`talk.mp4`"))
         .expect("the video was complained about");
     assert!(help.contains("directory") && help.contains("file"), "{help}");
+}
+
+// --- one baseline ------------------------------------------------------------
+
+#[test]
+fn words_of_different_sizes_share_a_baseline() {
+    // They shared a *top*: the small ones hung from the height of the large
+    // one's capitals. And both ways round, since the line learns how large its
+    // largest is only after the first of them is drawn.
+    for sizes in [[20.0, 60.0, 20.0], [60.0, 20.0, 30.0]] {
+        let run = |word: &str, n: usize| text(word).size(pt(sizes[n]));
+        let Some(scene) =
+            scene_of(content![place(Top + Left).at(pt(40.0), pt(40.0)).body(
+                run("HA", 0) + text(" ") + run("HB", 1) + text(" ") + tag("t", run("HE", 2))
+            ),])
+        else {
+            skip();
+            return;
+        };
+        let bottom = |w: &str| word(&scene, w).max.y;
+        assert!(close(bottom("HA"), bottom("HB"), 0.01), "{sizes:?}");
+        assert!(close(bottom("HA"), bottom("HE"), 0.01), "{sizes:?}, and the one with a name");
+    }
+}
+
+#[test]
+fn one_large_word_opens_up_its_own_line_and_no_other() {
+    let lines = |first: f64| {
+        let body = text("HA").size(pt(first))
+            + text(" HB").size(pt(20.0))
+            + linebreak()
+            + text("HC HD HE HF").size(pt(20.0));
+        scene_of(content![place(Top + Left).body(boxed().width(pt(80.0)).body(body))])
+    };
+    let (Some(plain), Some(large)) = (lines(20.0), lines(40.0)) else {
+        skip();
+        return;
+    };
+    let gap = |scene: &Scene| word(scene, "HF").max.y - word(scene, "HC").max.y;
+    assert!(gap(&plain) > Abs::pt(5.0), "the second paragraph wraps");
+    assert!(close(gap(&plain), gap(&large), 0.01), "{} against {}", gap(&large), gap(&plain));
+}
+
+// --- numbers that are not ----------------------------------------------------
+
+#[test]
+fn a_number_that_is_not_one_is_reported_and_its_content_is_still_drawn() {
+    let bad: Vec<(&str, Content)> = vec![
+        ("place", place(Top + Left).at(pt(f64::NAN), pt(0.0)).body(text("HA"))),
+        ("place", place(Top + Left).at(pt(0.0), pt(f64::INFINITY)).body(text("HA"))),
+        ("rotation", rotate(f64::NAN, text("HA"))),
+        ("opacity", opacity(f64::NAN, text("HA"))),
+        ("opacity", opacity(f64::NAN, place(Top + Left).body(text("HA")))),
+        ("width", boxed().width(pt(f64::NAN)).body(text("HA"))),
+    ];
+    for (named, content) in bad {
+        let Some(out) = laid_out(content) else {
+            skip();
+            return;
+        };
+        let said: Vec<_> = out.diagnostics.items().iter().map(|d| d.message.clone()).collect();
+        assert_eq!(said.len(), 1, "{named}, said once: {said:?}");
+        assert!(said[0].contains(named) && !said[0].contains("negative"), "{said:?}");
+        let at = word(&out.slides[0], "HA");
+        assert!(at.min.x.is_finite() && at.max.y.is_finite(), "{named}: {at:?}");
+    }
 }

@@ -126,7 +126,13 @@ An image, a box, a plot or a video sits with its **top** on the line. A panel or
 a picture in a sentence is what the decks put there, and that is where they want
 it.
 
-Inline *mathematics* is the exception: it hangs from the text's baseline, so a
+**Words of different sizes, or in different fonts, share a baseline.** They used
+to share a top, so a word set larger in a sentence dropped below it. The line
+keeps the baseline its first words set, and a run with taller capitals raises
+the line the way a tall equation does (below). A large word makes its own line
+taller and no other: the lines after it are as far apart as their own size asks.
+
+Inline *mathematics* is another exception: it hangs from the text's baseline, so a
 `gamma` in a sentence sits in the sentence rather than floating above it.
 
 **A line grows upward by moving its own baseline down.** An expression taller
@@ -353,6 +359,12 @@ no diagnostic, no slide and no talk. The same reasoning, and a cap of the same
 size, is in the maths engine; the SVG parser caps at 64. `crates/layout/tests/
 nesting.rs` asserts both halves on a deliberately small stack.
 
+**The main thread is given the stack that cap needs.** Windows gives an
+executable one megabyte, and a deck of nested boxes was killed at about two
+hundred of them, long before 256. `stage` links a deck with eight
+(`/STACK:8388608` in `crates/stage/src/toolchain.rs`, and in `.cargo/config.toml`
+for decks cargo builds), which is what macOS gives already.
+
 ## What layout refuses to draw quietly
 
 §34's rule applied to every number an author can get wrong, in the one place
@@ -371,6 +383,9 @@ each is resolved:
 - a blend told to **open on a layer it does not have** — a misspelling, which
   used to be resolved in the builder to "the first layer" and never reached
   anywhere that could say so;
+- a **placement's offset, a rotation, an opacity or a point of a shape** that is
+  a NaN or infinite. The content is drawn as if that number had not been given.
+  It used to vanish, with `check` calling the slide clean;
 - a **counter name** nothing keeps, which used to draw a bare `?` and say
   nothing. There is no evaluation step between `counter("pgae")` and layout —
   a deck is a Rust program (§15b) — so this is the first and only place that

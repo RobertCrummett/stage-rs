@@ -298,6 +298,9 @@ impl Default for Restart {
     }
 }
 
+/// Longer than any talk, for a wait the clock cannot count to.
+const A_YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
 impl Restart {
     /// Never restart.
     pub const NEVER: Self = Self { attempts: 0, delay: Duration::ZERO };
@@ -1058,8 +1061,10 @@ impl Child {
         } else if next <= self.program.restart.attempts {
             // Doubling, so a program that fails instantly on startup is not
             // respawned as fast as the machine can fork for the rest of a talk.
-            let delay = self.program.restart.delay * (1 << self.restarts.min(8));
-            self.waiting = Some((Instant::now() + delay, next));
+            let delay = self.program.restart.delay.saturating_mul(1 << self.restarts.min(8));
+            // A wait past the end of the clock is one nobody will see out.
+            let now = Instant::now();
+            self.waiting = Some((now.checked_add(delay).unwrap_or(now + A_YEAR), next));
             Status::Restarting { attempt: next }
         } else {
             Status::Stopped {

@@ -339,6 +339,11 @@ pub fn build_with(source: &Path, extra: &[String], optimise: bool) -> Result<Pat
         // it. 0x800 is `LOAD_LIBRARY_SEARCH_SYSTEM32`, and a deck needs nothing
         // from anywhere else. `.cargo/config.toml` says it for the workspace.
         args.push("-Clink-arg=/DEPENDENTLOADFLAG:0x800".into());
+        // And eight megabytes of stack, which is what a Mac gives a program;
+        // Windows gives one. Content is a tree and is built, laid out and
+        // dropped by recursion, and running out is not an error a deck can
+        // report: the process stops. Address space, not memory.
+        args.push("-Clink-arg=/STACK:8388608".into());
     }
     args.extend(extra.iter().map(std::ffi::OsString::from));
 

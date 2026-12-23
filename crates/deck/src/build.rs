@@ -1477,13 +1477,11 @@ pub fn tag(name: impl Into<String>, body: impl IntoContent) -> Content {
 
 /// Draws content at reduced opacity.
 ///
-/// Outside `0.0..=1.0` is clamped, and a NaN becomes nothing. `f64::clamp` does
-/// not do the second — it hands a NaN straight back — and a NaN alpha reaches
-/// the renderer as a compositing factor that is neither opaque nor transparent,
-/// so what the group looks like is whatever the blend happens to produce.
-/// `stage_doc::mixture` documents the same trap; this is the same ordering.
+/// Outside `0.0..=1.0` is clamped. A NaN is handed on as it is for layout to
+/// report and draw in full: this has nowhere to say anything, and turning it
+/// into nothing hid the content with `check` calling the slide clean.
 pub fn opacity(alpha: f64, body: impl IntoContent) -> Content {
-    let alpha = if alpha > 0.0 { alpha.min(1.0) } else { 0.0 };
+    let alpha = alpha.clamp(0.0, 1.0);
     Content::single(Item::Faded { alpha, body: body.into_content() })
 }
 
@@ -1714,17 +1712,15 @@ mod tests {
     }
 
     #[test]
-    fn an_opacity_of_nan_hides_rather_than_compositing_by_nothing() {
-        // `f64::clamp` hands a NaN straight back, so this used to reach the
-        // renderer as a compositing factor that is neither opaque nor
-        // transparent -- and what the group looked like was whatever the blend
-        // happened to produce. `stage_doc::mixture` documents the same trap.
-        for bad in [f64::NAN, -1.0] {
-            let Item::Faded { alpha, .. } = opacity(bad, "x").items.remove(0) else {
+    fn an_opacity_is_kept_in_range_and_a_nan_is_left_for_layout_to_report() {
+        let of = |alpha: f64| {
+            let Item::Faded { alpha, .. } = opacity(alpha, "x").items.remove(0) else {
                 panic!("expected a fade")
             };
-            assert_eq!(alpha, 0.0, "{bad} became {alpha}");
-        }
+            alpha
+        };
+        assert_eq!(of(-1.0), 0.0);
+        assert!(of(f64::NAN).is_nan());
     }
 
     #[test]

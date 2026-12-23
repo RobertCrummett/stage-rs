@@ -46,9 +46,11 @@ pub fn title() -> Option<String> {
     // The documented maximum is 64 KiB of characters; this asks for a
     // kilobyte, which is more title than any terminal shows.
     let mut buffer = [0u16; 1024];
+    // What comes back is the length of the *title*, which may be longer than
+    // what was copied of it.
     // SAFETY: `buffer` is a valid, writable array of the length being passed.
     let read = unsafe { sys::GetConsoleTitleW(buffer.as_mut_ptr(), buffer.len() as u32) };
-    (read > 0).then(|| String::from_utf16_lossy(&buffer[..read as usize]))
+    (read > 0).then(|| String::from_utf16_lossy(&buffer[..(read as usize).min(buffer.len())]))
 }
 
 /// Sets the terminal's title, and says whether the terminal accepted it.

@@ -1120,11 +1120,16 @@ fn every(lo: f64, hi: f64, step: f64) -> (Vec<f64>, usize) {
     }
 
     let first = (lo / step).ceil() * step;
-    let mut out = Vec::new();
-    let mut at = first;
-    // Bounded independently of the arithmetic: a step that underflows would
-    // otherwise loop forever.
-    while at <= hi + step * 1e-9 && out.len() < 1000 {
+    let mut out: Vec<f64> = Vec::new();
+    // Bounded independently of the arithmetic, and counted rather than added
+    // up: at 1e15 a step of a tenth is less than the gap between one number
+    // and the next, and adding it for ever arrived nowhere -- a thousand ticks
+    // on one spot.
+    for index in 0..MAX_TICKS {
+        let at = first + step * index as f64;
+        if at > hi + step * 1e-9 {
+            break;
+        }
         // Rounded to the precision it will be *written* with, which is the
         // only rounding that makes the label and the value agree. Snapping to
         // the step instead is not enough: three times 0.2 is 0.6000000000000001
@@ -1134,8 +1139,10 @@ fn every(lo: f64, hi: f64, step: f64) -> (Vec<f64>, usize) {
         let rounded = (at * scale).round() / scale;
         // Where the scale itself overflows the rounding is not a number, and
         // the value as it stands is the best there is.
-        out.push(if rounded.is_finite() { rounded } else { at });
-        at += step;
+        let tick = if rounded.is_finite() { rounded } else { at };
+        if out.last() != Some(&tick) {
+            out.push(tick);
+        }
     }
     (out, decimals)
 }
@@ -1147,11 +1154,12 @@ fn every(lo: f64, hi: f64, step: f64) -> (Vec<f64>, usize) {
 /// `docs/architecture/plotting.md` showed on its x axis: a station numbered
 /// minus nothing. Negative zero is a real float and an unreadable label.
 ///
-/// And past [`PLAIN_DECIMALS`] it writes an exponent. A step of 1e-12 needs
+/// And past [`PLAIN_DECIMALS`], or from 1e15 where an `f64` has no more digits
+/// to give, it writes an exponent. A step of 1e-12 needs
 /// twelve decimals to tell two ticks apart, and `0.000000000002` is a label
 /// nobody counts the zeros of; `2e-12` is what the same reader would write.
 pub fn tick_label(value: f64, decimals: usize) -> String {
-    if decimals > PLAIN_DECIMALS {
+    if decimals > PLAIN_DECIMALS || value.abs() >= 1e15 {
         // The shortest form that reads back as the value, which `ticks` has
         // already rounded to the step -- so no dust to print.
         return if value == 0.0 { "0".to_string() } else { format!("{value:e}") };
@@ -1323,7 +1331,10 @@ pub fn marks(axis: &Axis, range: Range) -> Marks {
         // Between the major ticks and on past the first and last of them, to
         // the ends of the axis: a range from 0.3 to 2.7 has minor ticks below
         // its first major one at 1.
-        let part = step / (axis.minor + 1) as f64;
+        // More than an axis can hold is as many as it can: the count is the
+        // deck's, and `usize::MAX` of them divided by nothing.
+        let between = axis.minor.min(MAX_TICKS);
+        let part = step / (between + 1) as f64;
         let start = ((lo - first) / part).ceil() as i64;
         // Bounded by a count as well as by the far end, for the reason `every`
         // is: a part too small to move the value it is added to never arrives.
@@ -1332,7 +1343,7 @@ pub fn marks(axis: &Axis, range: Range) -> Marks {
             if at > hi + slack || minor.len() >= MAX_TICKS {
                 break;
             }
-            if index.rem_euclid(axis.minor as i64 + 1) != 0 && on_axis(at) {
+            if index.rem_euclid(between as i64 + 1) != 0 && on_axis(at) {
                 minor.push(at);
             }
         }
@@ -1477,6 +1488,24 @@ mod tests {
         }
         assert!(values.iter().all(|v| (1e-12..=5.000_001e-12).contains(v)), "{values:?}");
         assert!(decimals > PLAIN_DECIMALS, "a label this small is written with an exponent");
+    }
+
+    #[test]
+    fn ticks_far_from_nought_are_still_different_values() {
+        let (at, decimals) = ticks(Range { lo: 1e15, hi: 1e15 + 1.0 }, 5);
+        assert!((2..=6).contains(&at.len()), "{at:?}");
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{at:?}");
+        let (at, _) = ticks(Range { lo: 0.0, hi: 5e22 }, 5);
+        assert_eq!(tick_label(at[1], decimals), "1e22");
+    }
+
+    #[test]
+    fn more_minor_ticks_than_there_are_numbers_do_not_stop_the_deck() {
+        let axis = Axis { ticks: Ticks::Every(1.0), minor: usize::MAX, ..Axis::default() };
+        assert!(marks(&axis, Range { lo: 0.0, hi: 2.0 }).minor.len() <= MAX_TICKS);
+        let format =
+            Format { decimals: Some(usize::MAX), prefix: String::new(), suffix: "m".into() };
+        assert!(format.apply(0.5).starts_with("0.5"));
     }
 
     #[test]

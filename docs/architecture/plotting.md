@@ -201,6 +201,13 @@ makes the whole view of a hundred thousand of them slow and a zoomed one fast: a
 marker off the axes is not made. Batching a series' markers into one path is the
 fix if a deck ever needs it.
 
+**A line of far more points than the plot has columns is thinned as it is
+drawn.** Past 32 768 points, a line whose x only increases keeps the first,
+last, lowest and highest of each of 8192 columns, so a spike one sample wide is
+still there. A million points took over 25 seconds and six gigabytes to draw
+and take under four and 400 MB. It is chosen again for what is showing, so
+zooming in brings every point back. A line that doubles back is left whole.
+
 ## The model
 
 A `Plot` is two `Axis`es, a list of `Series`, `Note`s and `Guide`s, an optional
@@ -363,6 +370,10 @@ capped at ten and the tick values rounded to the same ten, so on an axis whose
 step was smaller than that every tick rounded to one value: a series in farads,
 1e-12 to 5e-12, got five marks on one spot, each labelled `0.0000000000`. What
 is capped is only how a label is *written* — past ten decimals it is `2e-12`.
+
+Ticks that come out equal are one tick: far from zero, a step can be smaller
+than the numbers there can tell apart. Past 1e15 a label is written with an
+exponent.
 
 A step an author chose (`x_tick_every(0.25)`) is written with the decimals *it*
 needs, which is two: one would label four different ticks `0.2`, `0.5`, `0.8`,

@@ -42,6 +42,7 @@
 //! for why "stop when an id repeats" bounds nothing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use stage_core::{
     Abs, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Point, Rect, Size, Stroke,
@@ -81,6 +82,7 @@ pub fn parse(source: &str) -> Result<Parsed, xml::Error> {
         dashes_reported: false,
         markers_reported: false,
         inner_clip_reported: false,
+        images: BTreeMap::new(),
         sizes: BTreeMap::new(),
         diagnostics: Vec::new(),
         depth: 0,
@@ -199,6 +201,9 @@ struct Parser<'a> {
     markers_reported: bool,
     /// Whether a clip inside a `<clipPath>` has been reported, likewise.
     inner_clip_reported: bool,
+    /// Embedded images already decoded, by where their `href` is in the
+    /// document. The elements outlive the parse, so an address is an identity.
+    images: BTreeMap<*const u8, Arc<[u8]>>,
     /// How many elements each definition holds, counted at most once each.
     ///
     /// What a `<use>` of it costs against the budget. Memoised because the
@@ -861,13 +866,19 @@ impl<'a> Parser<'a> {
             .attribute("xlink:href")
             .or_else(|| element.attribute("href"))
             .unwrap_or_default();
-        let Some(data) = crate::data_uri::decode(href) else {
+        // Decoded once for the element however many times it is used: a logo in
+        // `<defs>` and two hundred `<use>`s was two hundred copies of it, here
+        // and again as textures.
+        let known = self.images.get(&href.as_ptr()).cloned();
+        let decoded = known.or_else(|| crate::data_uri::decode(href).map(Arc::from));
+        let Some(data) = decoded else {
             // A reference to a file beside the SVG is legal and none of the
             // decks' assets use one; saying so is more useful than guessing at
             // a path relative to something.
             self.note("an `<image>` is not an embedded `data:` URI");
             return;
         };
+        self.images.insert(href.as_ptr(), Arc::clone(&data));
         let (w, h) = (self.number(element, "width"), self.number(element, "height"));
         if w <= 0.0 || h <= 0.0 {
             self.note("an `<image>` has no size");
@@ -1763,6 +1774,27 @@ mod tests {
         let about: Vec<_> =
             p.diagnostics.iter().filter(|d| d.message.contains("markers")).collect();
         assert_eq!(about.len(), 1, "{:?}", p.diagnostics);
+    }
+
+    #[test]
+    fn an_image_used_many_times_is_decoded_once() {
+        let p = parsed(
+            r##"<svg><defs><image id="i" href="data:image/png;base64,iVBORw0KGgo=" width="8" height="8"/></defs>
+               <use href="#i"/><use href="#i" x="9"/></svg>"##,
+        );
+        fn images<'a>(group: &'a Group, into: &mut Vec<&'a Image>) {
+            for child in &group.children {
+                match child {
+                    Node::Group(group) => images(group, into),
+                    Node::Image(image) => into.push(image),
+                    Node::Shape(_) => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        images(&p.document.root, &mut found);
+        assert_eq!(found.len(), 2);
+        assert!(Arc::ptr_eq(&found[0].data, &found[1].data));
     }
 
     #[test]

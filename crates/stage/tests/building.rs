@@ -170,7 +170,8 @@ fn a_failed_build_does_not_cost_the_previous_executable() {
     let after = std::fs::metadata(&built).expect("the old executable is still there").len();
     assert_eq!(before, after, "and is the same one");
     assert!(
-        !at.join(format!("talk.old.{}.exe", std::process::id())).is_file(),
+        !at.join(format!("talk.old.{}{}", std::process::id(), std::env::consts::EXE_SUFFIX))
+            .is_file(),
         "and nothing was left lying beside it"
     );
 }
@@ -293,7 +294,8 @@ fn a_build_that_writes_nothing_leaves_the_previous_executable_in_place() {
     let after = std::fs::read(&built).expect("the previous executable is still there");
     assert_eq!(before.len(), after.len(), "and is the one that was there before");
     assert!(
-        !at.join(format!("talk.old.{}.exe", std::process::id())).is_file(),
+        !at.join(format!("talk.old.{}{}", std::process::id(), std::env::consts::EXE_SUFFIX))
+            .is_file(),
         "and nothing was left lying beside it"
     );
     // The metadata rustc did write is beside it, which is what was asked for.
@@ -316,7 +318,7 @@ fn an_interrupted_build_does_not_lose_the_executable_to_the_next_sweep() {
     let before = std::fs::read(&built).expect("it exists");
 
     // Exactly what a Ctrl-C between the rename and the link leaves behind.
-    let orphan = at.join("talk.old.99999.exe");
+    let orphan = at.join(format!("talk.old.99999{}", std::env::consts::EXE_SUFFIX));
     std::fs::rename(&built, &orphan).expect("moving it aside by hand");
     assert!(!built.is_file(), "the state an interrupted build leaves");
 
@@ -514,4 +516,28 @@ fn a_universal_deck_runs_on_both_kinds_of_mac() {
         }
         assert!(ran.status.success(), "as {arch}: {said}");
     }
+}
+
+/// Content nested as deep as layout allows is built, laid out and dropped on
+/// the main thread, whose stack is one megabyte on Windows unless the linker is
+/// asked for more. It overflowed at two hundred boxes, and that is not an error
+/// a deck can report: the process is gone.
+#[test]
+fn a_deeply_nested_deck_is_checked_rather_than_killed() {
+    let at = scratch("nested");
+    let source = at.join("talk.rs");
+    let deck = "use stage::prelude::*;
+fn main() -> ExitCode {
+    let mut inner: Content = text(\"x\").into_content();
+    for _ in 0..1000 { inner = boxed().body(inner); }
+    Deck::new().font_directory(\"no-such-place\").slide(inner).run()
+}";
+    std::fs::write(&source, deck).expect("writing the deck");
+    let built = stage::toolchain::build(&source, &[]).expect("it builds");
+    let ran = std::process::Command::new(built).arg("check").output().expect("it starts");
+    let said =
+        format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert!(ran.status.code().is_some_and(|code| code >= 0), "{:?}: {said}", ran.status);
+    assert!(said.contains("nested more than"), "{said}");
+    assert!(said.contains("there is no font directory no-such-place"), "{said}");
 }

@@ -208,7 +208,7 @@ impl fmt::Display for DecodeError {
             Self::MissingPalette => f.write_str("indexed image has no PLTE chunk"),
             Self::BadDimensions(w, h) => write!(f, "implausible dimensions {w}x{h}"),
             Self::ImageTooLarge => {
-                f.write_str("the header asks for more memory than any real image")
+                f.write_str("it would take more than a gigabyte of memory; save it smaller, a slide shows a few thousand pixels across")
             }
             Self::Inflate(e) => write!(f, "decompression failed: {e}"),
             Self::WrongDataLength => f.write_str("pixel data does not match the dimensions"),

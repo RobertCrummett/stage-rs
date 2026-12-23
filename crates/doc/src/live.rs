@@ -52,7 +52,9 @@ impl Format {
     /// Renders a number.
     pub fn apply(&self, value: f64) -> String {
         let body = match self.decimals {
-            Some(places) => format!("{value:.places$}"),
+            // More digits than `f64` has is as many as it can say; past what
+            // the formatter takes, it stops the deck.
+            Some(places) => format!("{value:.0$}", places.min(300)),
             // Rust's default float formatting is the shortest string that reads
             // back as the same number, which is the right default for a value
             // whose magnitude nobody has told us about.

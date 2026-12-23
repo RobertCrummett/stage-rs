@@ -986,6 +986,12 @@ fn draw_series(
         }
     }
     let drawn: usize = runs.iter().map(Vec::len).sum();
+    // The line's own points: all of them, but where a run holds far more than
+    // any screen has columns to show. See `thinned`.
+    let lines: Vec<Vec<Point>> = match series.has_line() {
+        true => runs.iter().map(|run| thinned(run, map.area)).collect(),
+        false => Vec::new(),
+    };
 
     // What is under the line: the fill down to a level, and the band of what
     // each point might have been.
@@ -1020,13 +1026,13 @@ fn draw_series(
 
     if series.has_line() && drawn > 1 {
         let mut builder = Path::builder();
-        for run in &runs {
+        for run in &lines {
             // One subpath per run, exactly as the points give it, wherever the
             // whole of it is in bounds -- which is every plot nobody has zoomed
             // far into. Cut segment by segment only where it has to be.
-            let within = bound.is_none_or(|bound| run.iter().all(|(_, at)| bound.contains(*at)));
+            let within = bound.is_none_or(|bound| run.iter().all(|at| bound.contains(*at)));
             if within {
-                for (n, (_, at)) in run.iter().enumerate() {
+                for (n, at) in run.iter().enumerate() {
                     if n == 0 {
                         builder.move_to(*at);
                     } else {
@@ -1037,7 +1043,7 @@ fn draw_series(
             } else if let Some(bound) = bound {
                 let mut pen_at: Option<Point> = None;
                 for pair in run.windows(2) {
-                    let Some((from, to)) = clip_segment(pair[0].1, pair[1].1, bound) else {
+                    let Some((from, to)) = clip_segment(pair[0], pair[1], bound) else {
                         pen_at = None;
                         continue;
                     };
@@ -1242,6 +1248,57 @@ fn add_polygon(
     }
     builder.close();
     scene.add_shape(Some(parent), Shape::filled(builder.finish(), Paint::solid(colour)));
+}
+
+/// How many columns a long line is thinned to, across the plotting area.
+///
+/// Twice what the widest screen shows across a whole slide, so that a plot on
+/// part of one can be magnified by the camera and still have a point in every
+/// column. Looking *into* the plot draws it again from all of its points.
+const COLUMNS: usize = 8192;
+
+/// A run's points, thinned when there are too many to see.
+///
+/// A line through a million points is stroked a million times over: forty
+/// seconds and gigabytes, for a picture eight thousand columns can hold. Of the
+/// points that fall in one column, the first, the last, the highest and the
+/// lowest draw the same ink as all of them do, so those are kept, in order.
+///
+/// Only where `x` never turns back, which is what makes a column's points
+/// neighbours along the line, and only past the count where it saves anything.
+fn thinned(run: &[(usize, Point)], area: Rect) -> Vec<Point> {
+    let whole = || run.iter().map(|(_, at)| *at).collect();
+    let forward = run.windows(2).all(|pair| pair[0].1.x <= pair[1].1.x);
+    let back = run.windows(2).all(|pair| pair[0].1.x >= pair[1].1.x);
+    let width = area.width() / COLUMNS as f64;
+    if run.len() <= COLUMNS * 4 || width <= Abs::ZERO || !(forward || back) {
+        return whole();
+    }
+    let column = |at: Point| ((at.x - area.min.x) / width).floor();
+    let mut kept = Vec::new();
+    let mut from = 0;
+    while from < run.len() {
+        let here = column(run[from].1);
+        let to = from + run[from..].iter().take_while(|(_, at)| column(*at) == here).count();
+        let (mut low, mut high) = (from, from);
+        for index in from..to {
+            if run[index].1.y < run[low].1.y {
+                low = index;
+            }
+            if run[index].1.y > run[high].1.y {
+                high = index;
+            }
+        }
+        let mut of_these = [from, low, high, to - 1];
+        of_these.sort_unstable();
+        for (n, index) in of_these.iter().enumerate() {
+            if n == 0 || of_these[n - 1] != *index {
+                kept.push(run[*index].1);
+            }
+        }
+        from = to;
+    }
+    kept
 }
 
 /// The part of a segment inside a rectangle, or `None` if none of it is.
@@ -1547,5 +1604,22 @@ mod tests {
         // on it, a little way off.
         assert_eq!(anchor, TextAnchor { x: HAlign::Right, y: VAlign::Bottom });
         assert!(where_.x < point.x && where_.y < point.y, "{where_:?}");
+    }
+
+    #[test]
+    fn a_line_with_far_more_points_than_columns_keeps_its_shape() {
+        let area = Rect::from_origin_size(Point::ZERO, Size::new(Abs::pt(100.0), Abs::pt(50.0)));
+        let at = |n: usize, y: f64| (n, Point::new(Abs::pt(n as f64 / 10_000.0), Abs::pt(y)));
+        let mut run: Vec<_> = (0..1_000_000).map(|n| at(n, 25.0)).collect();
+        // One point of a million, which every-tenth-point would lose.
+        run[123_457] = at(123_457, 1.0);
+        let kept = thinned(&run, area);
+        assert!(kept.len() <= COLUMNS * 4 + 4, "{}", kept.len());
+        assert!(kept.contains(&run[123_457].1), "the spike is still there");
+        assert_eq!((kept[0], kept[kept.len() - 1]), (run[0].1, run[999_999].1));
+        assert!(kept.windows(2).all(|pair| pair[0].x <= pair[1].x), "in order");
+
+        // A plot with no more points than it can show has every one of them.
+        assert_eq!(thinned(&run[..5000], area).len(), 5000);
     }
 }

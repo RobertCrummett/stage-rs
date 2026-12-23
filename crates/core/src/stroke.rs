@@ -259,6 +259,61 @@ fn push_arc(out: &mut Stamps, center: P, radius: f64, from: f64, sweep: f64, tol
     });
 }
 
+/// The parts of flattened contours whose stroke can reach a rectangle, given as
+/// left, top, right and bottom in device pixels.
+///
+/// A segment further from it than the stroke reaches puts nothing in it, and
+/// neither does the join or the cap at its ends, so leaving it out changes no
+/// pixel there. What it saves is a stamp for each and one for each join: a
+/// line that runs a thousand screens past the edge of the one being drawn was
+/// stroked for all of them.
+pub fn reaching(
+    contours: Vec<Contour>,
+    stroke: &Stroke,
+    half_width: f64,
+    [left, top, right, bottom]: [f64; 4],
+) -> Vec<Contour> {
+    // A mitre reaches furthest, a square cap by the diagonal; two pixels for
+    // the soft edge.
+    let reach = half_width * stroke.miter_limit.max(std::f64::consts::SQRT_2) + 2.0;
+    let out_of_reach = |a: [f64; 2], b: [f64; 2]| {
+        a[0].max(b[0]) < left - reach
+            || a[0].min(b[0]) > right + reach
+            || a[1].max(b[1]) < top - reach
+            || a[1].min(b[1]) > bottom + reach
+    };
+    let mut kept = Vec::new();
+    for contour in contours {
+        let count = contour.points.len();
+        let segments = if contour.closed { count } else { count.saturating_sub(1) };
+        let at = |index: usize| contour.points[index % count];
+        let Some(first) = (0..segments).find(|&n| out_of_reach(at(n), at(n + 1))) else {
+            kept.push(contour);
+            continue;
+        };
+        // Round a closed one from the first segment left out, so that the
+        // place its ends met is still a join.
+        let from = if contour.closed { first } else { 0 };
+        let mut run: Vec<[f64; 2]> = Vec::new();
+        for n in from..from + segments {
+            if out_of_reach(at(n), at(n + 1)) {
+                if !run.is_empty() {
+                    kept.push(Contour { points: std::mem::take(&mut run), closed: false });
+                }
+                continue;
+            }
+            if run.is_empty() {
+                run.push(at(n));
+            }
+            run.push(at(n + 1));
+        }
+        if !run.is_empty() {
+            kept.push(Contour { points: run, closed: false });
+        }
+    }
+    kept
+}
+
 /// Converts flattened contours into fillable stamps.
 ///
 /// `half_width` is in device pixels. The result must be filled with the
@@ -683,5 +738,33 @@ mod tests {
         // Bounded, so a huge radius cannot allocate without limit.
         assert!(arc_segments(1e9, half, 1e-9) <= 256);
         assert_eq!(arc_segments(0.001, half, 1.0), 1);
+    }
+
+    #[test]
+    fn what_a_stroke_cannot_reach_is_left_out_and_the_rest_is_as_it_was() {
+        let stroke = Stroke::new(Abs::pt(2.0));
+        let region = [0.0, 0.0, 10.0, 10.0];
+        let open = |points: &[[f64; 2]]| Contour { points: points.to_vec(), closed: false };
+
+        // In, out for two segments, and in again: two runs, each with the ends
+        // of the segments that cross the edge.
+        let there = open(&[[5.0, 5.0], [99.0, 5.0], [99.0, 9.0], [99.0, 7.0], [5.0, 7.0]]);
+        let kept = reaching(vec![there], &stroke, 1.0, region);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].points, [[5.0, 5.0], [99.0, 5.0]]);
+        assert_eq!(kept[1].points, [[99.0, 7.0], [5.0, 7.0]]);
+
+        // A closed one that leaves the page keeps the corner it started at.
+        let round = Contour {
+            points: vec![[5.0, 5.0], [99.0, 5.0], [99.0, 90.0], [5.0, 90.0]],
+            closed: true,
+        };
+        let kept = reaching(vec![round], &stroke, 1.0, region);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].points, [[5.0, 90.0], [5.0, 5.0], [99.0, 5.0]]);
+
+        // One wholly in reach is not touched, closed or not.
+        let near = Contour { points: vec![[1.0, 1.0], [9.0, 1.0], [9.0, 9.0]], closed: true };
+        assert_eq!(reaching(vec![near.clone()], &stroke, 1.0, region), [near]);
     }
 }

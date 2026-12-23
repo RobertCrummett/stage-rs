@@ -5,21 +5,14 @@ decided on purpose is in `docs/design/` instead.
 
 ## Behaviour
 
-- **Mixed sizes or fonts on one line are not aligned on their baselines**, and
-  the largest run's line height reaches the lines after it.
-- **A very small file can ask for a great deal of work.** An SVG with thousands
-  of curves in one path, or an image that decompresses to the size limit, takes
-  seconds and gigabytes. Open decks and figures you trust.
-- **Very deep nesting overflows the stack** before anything is reported: some
-  two hundred `boxed()` inside one another.
-- **Geometry that is not a number passes `check`**, and the object is missing
-  from the slide.
+- **A small file can still ask for a lot of work.** An image that decompresses
+  to the size limit takes seconds and gigabytes, and on the GPU a stroke is
+  made whole even where it runs off the screen. Open decks and figures you
+  trust.
 - **A PDF holds its figures at full resolution**, so a deck of photographs makes
   a large handout.
 - **`package` does not follow a script's imports.** It copies the program a deck
   names and says that the rest is yours to copy.
-- **SVG styling by `<style>` and `class` is not read**, only attributes, so many
-  files from Inkscape or Wikipedia draw in black.
 
 ## Missing
 

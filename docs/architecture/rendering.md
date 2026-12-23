@@ -347,6 +347,20 @@ call returns and the canvas still holds finite numbers. It found one thing
 beyond the above — a NaN opacity reaching `draw_image_region` poisoned every
 pixel it covered, because `opacity <= 0.0` is false for NaN.
 
+### A path costs what can be seen of it
+
+Curves are flattened to a tolerance in pixels, so a path drawn a thousand
+screens wide becomes a great many segments. Two bounds:
+
+- `Path::flatten` shares `MAX_PATH_SEGMENTS`, about a million, among a path's
+  curves. Each curve had a limit of its own and a path of thousands had none.
+- `stroke::reaching` leaves out the segments a stroke cannot reach the canvas
+  from, joins and caps included, before any are turned into stamps. It changes
+  no pixel. The SVG that found this, two kilobytes of huge curves, went from 22
+  seconds and ten gigabytes to under three and 350 MB.
+
+The software renderer does both. The GPU's strokes have only the first.
+
 ### Where a frame goes, measured now
 
 The breakdown further up predates the command seam, the glyph cache and the row

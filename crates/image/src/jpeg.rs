@@ -126,7 +126,7 @@ impl fmt::Display for Error {
                 write!(f, "coefficient magnitude category {n} is outside 0..=16")
             }
             Self::ImageTooLarge => {
-                f.write_str("the frame's components need more memory than any real image")
+                f.write_str("it would take more than a gigabyte of memory; save it smaller, a slide shows a few thousand pixels across")
             }
             Self::ScanTooShort => {
                 f.write_str("the scan is too short to code the blocks the frame declares")

@@ -234,6 +234,40 @@ impl Path {
         bounds
     }
 
+    /// The most segments any one curve of this path may have, so that the
+    /// whole keeps to [`MAX_PATH_SEGMENTS`].
+    ///
+    /// Counted only for a path with enough curves to pass it, and lowered only
+    /// for one that does: every other path flattens as finely as it asked to.
+    fn most_segments(&self, transform: Transform, tolerance: f64) -> usize {
+        let curves =
+            self.verbs.iter().filter(|v| matches!(v, Verb::QuadTo | Verb::CubicTo)).count();
+        if curves.saturating_mul(MAX_SEGMENTS) <= MAX_PATH_SEGMENTS {
+            return MAX_SEGMENTS;
+        }
+        let at = |index: usize| {
+            let p = transform.apply(self.points[index]);
+            [p.x.to_pt(), p.y.to_pt()]
+        };
+        let mut total = 0usize;
+        let mut index = 0usize;
+        for &verb in &self.verbs {
+            // A curve follows the point it starts at, except straight after a
+            // `Close`, where the start of the contour stands in: near enough
+            // for a count.
+            let from = at(index.saturating_sub(1));
+            total += match verb {
+                Verb::QuadTo => quad_segments(from, at(index), at(index + 1), tolerance),
+                Verb::CubicTo => {
+                    cubic_segments(from, at(index), at(index + 1), at(index + 2), tolerance)
+                }
+                _ => 0,
+            };
+            index += verb.point_count();
+        }
+        if total <= MAX_PATH_SEGMENTS { MAX_SEGMENTS } else { (MAX_PATH_SEGMENTS / curves).max(1) }
+    }
+
     /// Converts to polylines in device space.
     ///
     /// `transform` maps logical coordinates to device pixels, and `tolerance`
@@ -242,6 +276,7 @@ impl Path {
     /// the polygon chosen at the previous scale.
     pub fn flatten(&self, transform: Transform, tolerance: f64) -> Vec<Contour> {
         let tolerance = tolerance.max(1e-4);
+        let most = self.most_segments(transform, tolerance);
         let mut out: Vec<Contour> = Vec::new();
         let mut current: Option<Contour> = None;
         let mut index = 0;
@@ -275,7 +310,8 @@ impl Path {
                     let ctrl = map(self.points[index]);
                     let end = map(self.points[index + 1]);
                     if let Some(c) = current.as_mut() {
-                        flatten_quad(cursor, ctrl, end, tolerance, &mut c.points);
+                        let n = quad_segments(cursor, ctrl, end, tolerance).min(most);
+                        flatten_quad(cursor, ctrl, end, n, &mut c.points);
                     }
                     cursor = end;
                 }
@@ -284,7 +320,8 @@ impl Path {
                     let c2 = map(self.points[index + 1]);
                     let end = map(self.points[index + 2]);
                     if let Some(c) = current.as_mut() {
-                        flatten_cubic(cursor, c1, c2, end, tolerance, &mut c.points);
+                        let n = cubic_segments(cursor, c1, c2, end, tolerance).min(most);
+                        flatten_cubic(cursor, c1, c2, end, n, &mut c.points);
                     }
                     cursor = end;
                 }
@@ -487,9 +524,14 @@ fn segment_count(squared: f64) -> usize {
 /// Upper bound on subdivision per curve.
 const MAX_SEGMENTS: usize = 4096;
 
+/// Upper bound on the segments all the curves of one path come to together.
+///
+/// The cap on each does not bound a path: ten thousand curves of 4096 segments
+/// are a figure of two hundred kilobytes and eight gigabytes of points.
+const MAX_PATH_SEGMENTS: usize = 1 << 20;
+
 /// Appends a flattened quadratic, excluding the start point.
-fn flatten_quad(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], tolerance: f64, out: &mut Vec<[f64; 2]>) {
-    let n = quad_segments(p0, p1, p2, tolerance);
+fn flatten_quad(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], n: usize, out: &mut Vec<[f64; 2]>) {
     for i in 1..=n {
         let t = i as f64 / n as f64;
         let mt = 1.0 - t;
@@ -506,10 +548,9 @@ fn flatten_cubic(
     p1: [f64; 2],
     p2: [f64; 2],
     p3: [f64; 2],
-    tolerance: f64,
+    n: usize,
     out: &mut Vec<[f64; 2]>,
 ) {
-    let n = cubic_segments(p0, p1, p2, p3, tolerance);
     for i in 1..=n {
         let t = i as f64 / n as f64;
         let mt = 1.0 - t;
@@ -724,6 +765,28 @@ mod tests {
         let near = path.flatten(Transform::IDENTITY, TOL)[0].points.len();
         let far = path.flatten(Transform::uniform_scale(50.0), TOL)[0].points.len();
         assert!(far > near * 4, "zoomed flattening produced {far} vs {near} points");
+    }
+
+    #[test]
+    fn many_enormous_curves_share_one_budget() {
+        let far = |x: f64, y: f64| Point::new(Abs::pt(x), Abs::pt(y));
+        let mut b = Path::builder();
+        b.move_to(far(0.0, 0.0));
+        for _ in 0..10_000 {
+            b.cubic_to(far(1e7, 0.0), far(0.0, 1e7), far(9.0, 9.0));
+        }
+        let points = b.finish().flatten(Transform::IDENTITY, TOL)[0].points.len();
+        assert!(points <= MAX_PATH_SEGMENTS + 1, "{points}");
+        assert!(points > 10_000 * 50, "and still curves: {points}");
+
+        // As many small ones come to little, and are left alone.
+        let mut b = Path::builder();
+        b.move_to(far(0.0, 0.0));
+        for _ in 0..10_000 {
+            b.cubic_to(far(40.0, 0.0), far(0.0, 40.0), far(9.0, 9.0));
+        }
+        let path = b.finish();
+        assert_eq!(path.most_segments(Transform::IDENTITY, TOL), MAX_SEGMENTS);
     }
 
     #[test]

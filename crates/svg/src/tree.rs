@@ -10,6 +10,8 @@
 //! for the same reason: a figure can be parsed, measured and compared in a test
 //! that never builds a scene.
 
+use std::sync::Arc;
+
 use stage_core::{FillRule, Paint, Path, Rect, Size, Stroke, Transform};
 
 /// A parsed SVG figure.
@@ -109,8 +111,8 @@ pub struct Shape {
 /// (§64).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Image {
-    /// The file, as embedded.
-    pub data: Vec<u8>,
+    /// The file, as embedded. Shared by every `<use>` of the one element.
+    pub data: Arc<[u8]>,
     /// Where it is drawn, in the enclosing group's coordinates.
     pub rect: Rect,
 }
