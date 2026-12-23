@@ -69,6 +69,7 @@ dependencies = [
  "stage-core",
  "stage-image",
  "stage-scene",
+ "stage-testkit",
 ]
 
 [[package]]

@@ -89,6 +89,12 @@ impl Writer {
         self.fill(at, stream(extra, filter, payload));
     }
 
+    /// Adds a stream object that is deflated whatever its size, for data whose
+    /// dictionary names the filter's parameters and so must have the filter.
+    pub(crate) fn add_deflated_stream(&mut self, extra: &str, data: &[u8]) -> Ref {
+        self.add(stream(extra, "/Filter /FlateDecode ", &stage_image::deflate::zlib(data)))
+    }
+
     /// Adds a stream object whose data is left as it is, whatever its size.
     ///
     /// For the document's XMP metadata, which ISO 32000-1 clause 14.3.2 would
@@ -298,6 +304,9 @@ pub(crate) fn number(value: f64) -> String {
         NON_FINITE.with(|count| count.set(count.get().saturating_add(1)));
         return "0".into();
     }
+    // Past any page there is, and kept short: a reader need not take a number
+    // of a hundred digits, and refuses the page when it does not.
+    let value = value.clamp(-1e15, 1e15);
     let mut text = format!("{value:.4}");
     if text.contains('.') {
         text = text.trim_end_matches('0').trim_end_matches('.').to_string();
@@ -402,6 +411,7 @@ mod tests {
         // one. A small coordinate is exactly how it would happen.
         assert_eq!(number(0.0000001), "0");
         assert_eq!(number(1e12), "1000000000000");
+        assert_eq!(number(1e112), "1000000000000000");
         assert_eq!(number(1.5), "1.5");
         assert_eq!(number(-0.0), "0");
         assert_eq!(number(2.0), "2");

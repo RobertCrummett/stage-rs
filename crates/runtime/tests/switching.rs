@@ -22,6 +22,16 @@ use stage_scene::{Scene, Shape};
 const W: u32 = 240;
 const H: u32 = 160;
 
+/// Held for the length of every test in this file: each makes a device and a
+/// swapchain, and a driver asked for several at once from as many threads has
+/// been seen to refuse one.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes the lock, surviving a panic in a test that held it before.
+fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn window(title: &str) -> Option<Window> {
     let config =
         WindowConfig { title: title.to_string(), width: W, height: H, ..WindowConfig::default() };
@@ -77,6 +87,7 @@ fn one_frame(renderer: &mut dyn Renderer, scene: &Scene) -> Drawn {
 
 #[test]
 fn both_backends_are_driven_by_the_same_code() {
+    let _alone = exclusive();
     let Some(window) = window("stage: switching") else { return };
     let scene = scene();
 
@@ -120,6 +131,7 @@ fn both_backends_are_driven_by_the_same_code() {
 
 #[test]
 fn an_incomplete_frame_is_not_presented() {
+    let _alone = exclusive();
     // The rule that makes a GPU backend safe to switch to: it declines what it
     // cannot draw exactly, and a frame with anything declined is a wrong
     // picture. `present` refuses one rather than showing it.
@@ -142,6 +154,7 @@ fn an_incomplete_frame_is_not_presented() {
 
 #[test]
 fn a_second_draw_composites_onto_the_first() {
+    let _alone = exclusive();
     // The frame loop draws the slide and then up to nine overlays, and
     // `SoftwareRenderer::begin` no longer clears -- the first draw fills its
     // bands with the page colour instead, which is one pass over the canvas
@@ -192,6 +205,7 @@ fn a_second_draw_composites_onto_the_first() {
 
 #[test]
 fn a_frame_that_draws_nothing_is_still_the_page_colour() {
+    let _alone = exclusive();
     // `begin` leaves the clearing to the first draw. When there is no draw,
     // something else has to do it, or the window shows the previous frame.
     let Some(window) = window("stage: empty frame") else { return };
@@ -216,6 +230,7 @@ fn a_frame_that_draws_nothing_is_still_the_page_colour() {
 
 #[test]
 fn zooming_into_a_figure_does_not_stop_the_gpu_presenting() {
+    let _alone = exclusive();
     // The user-facing shape of a declined frame. Zooming into a figure loads a
     // sharper patch over the part being looked at (ADR-0014), which is a detail
     // window on the texture. The GPU used to decline any image carrying one --
@@ -285,6 +300,7 @@ fn zooming_into_a_figure_does_not_stop_the_gpu_presenting() {
 /// anything.
 #[test]
 fn the_developer_overlays_do_not_stop_the_gpu_presenting() {
+    let _alone = exclusive();
     use stage_runtime::{Action, Session};
 
     let Some(window) = window("stage: overlays") else { return };
@@ -405,6 +421,7 @@ fn the_developer_overlays_do_not_stop_the_gpu_presenting() {
 /// about a line that is simply absent.
 #[test]
 fn the_overlays_draw_the_same_picture_on_both_backends() {
+    let _alone = exclusive();
     use stage_runtime::{Action, Session};
 
     const WIDE: u32 = 1280;
@@ -514,6 +531,7 @@ fn the_overlays_draw_the_same_picture_on_both_backends() {
 /// That is the argument for why it draws; this is the check.
 #[test]
 fn the_light_on_the_pointer_is_the_same_picture_on_both_backends() {
+    let _alone = exclusive();
     use stage_runtime::spotlight::{SHADE, Spotlight};
 
     const WIDE: u32 = 1280;

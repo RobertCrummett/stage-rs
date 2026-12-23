@@ -1236,7 +1236,12 @@ fn button_bit(msg: u32) -> u32 {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
     // The state pointer arrives with WM_NCCREATE, which is the first message a
     // window receives — before that there is nothing to look up.
-    if msg == sys::WM_NCCREATE {
+    //
+    // Once. A second is not the system's, since a window is created once, and
+    // following its pointer would be following whatever sent it.
+    // SAFETY: `hwnd` is the window being asked about.
+    let known = unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWLP_USERDATA) } != 0;
+    if msg == sys::WM_NCCREATE && !known {
         // SAFETY: for WM_NCCREATE, lParam points to a CREATESTRUCTW supplied
         // by the system, whose lpCreateParams is the pointer passed to
         // CreateWindowExW.

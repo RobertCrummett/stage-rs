@@ -46,7 +46,13 @@ fn draw(content: Content) -> Option<(Scene, Canvas)> {
             ..TextStyle::default()
         },
     };
-    let fonts = Fonts { chain: &chain, math: None };
+    // A tick that is a power of ten is an equation.
+    let bytes =
+        std::fs::read(stage_testkit::required("assets/fonts/NewCMMath-Regular.otf")).ok()?;
+    let math_font = Font::parse(&bytes).ok()?;
+    let table = stage_text::MathTable::parse(math_font.directory())?;
+    let math = stage_layout::MathFont { font: &math_font, table: &table };
+    let fonts = Fonts { chain: &chain, math: Some(&math) };
     let out = render(&content, &page, &fonts, &mut NoAssets);
     let scene = out.slides.into_iter().next()?;
 
@@ -349,7 +355,7 @@ fn a_tick_at_zero_is_never_minus_zero() {
         // Only *minus nothing*. `-0.5` is a perfectly good label and starts the
         // same way, which the first version of this test did not allow for.
         let minus_zero = label
-            .strip_prefix('-')
+            .strip_prefix(['-', '\u{2212}'])
             .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c == '0' || c == '.'));
         assert!(!minus_zero, "a tick reads {label:?}, which is minus nothing");
     }
@@ -651,7 +657,10 @@ fn ticks_on_a_very_small_axis_are_told_apart() {
         .filter_map(|node| node.text.as_ref())
         .map(|t| t.text.clone())
         .collect();
-    assert!(said.iter().any(|label| label == "2e-12"), "{said:?}");
-    assert!(said.iter().any(|label| label == "4e-12"), "{said:?}");
+    // Each is a power of ten, so an equation rather than a word: five of them,
+    // of at least the four characters in `10` and its exponent.
+    let set = scene.nodes().iter().filter(|node| matches!(&node.kind, stage_scene::NodeKind::Shape(shape) if shape.glyph.is_some())).count();
+    let words: usize = said.iter().map(|label| label.chars().count()).sum();
+    assert!(set >= words + 5 * 5, "{set} glyphs, {words} of them in {said:?}");
     assert!(!said.iter().any(|label| label.starts_with("0.00000")), "{said:?}");
 }

@@ -190,6 +190,16 @@ Two details worth knowing:
   `FlateDecode` filter *is* zlib, so the one written for PNG export works
   unchanged. Streams under 64 bytes are left alone: the header costs more than
   it saves, and an uncompressed stream can be read in a text editor.
+- **A figure costs what it is worth on the page.** A JPEG goes in as the file it
+  is (`/DCTDecode`), byte for byte, when any reader will see the same picture in
+  it (`stage_image::jpeg::portable`). Anything else has PNG's row filters put on
+  it before it is deflated, and is one channel if it is grey. And a figure more
+  than twice as fine as 300 pixels to the inch, at the largest any page draws
+  it, is reduced by a whole number first; a pane zoomed into it counts as
+  drawing it larger. A photograph is only reduced when it is drawn so small
+  that its raw pixels then take less than the file, since there is no JPEG
+  encoder here to write it smaller. The demonstration deck went from 27.6 MB to
+  9.1.
 - **The file can describe itself.** `metadata.rs` writes what a deck gave
   `Deck::metadata` into a document information dictionary (named by the
   trailer's `/Info`) and an unfiltered XMP stream (named by the catalogue's

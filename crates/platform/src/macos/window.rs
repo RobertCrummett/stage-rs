@@ -1103,10 +1103,7 @@ impl Window {
             let row = objc::CGImageGetBytesPerRow(image);
             let data = objc::CGDataProviderCopyData(objc::CGImageGetDataProvider(image));
             let pixels = (!data.is_null()).then(|| {
-                let bytes = std::slice::from_raw_parts(
-                    objc::CFDataGetBytePtr(data),
-                    usize::try_from(objc::CFDataGetLength(data)).unwrap_or(0),
-                );
+                let bytes = objc::bytes_of(data);
                 let mut pixels = Vec::with_capacity(width * height * 4);
                 for y in 0..height {
                     if let Some(line) = bytes.get(y * row..y * row + width * 4) {

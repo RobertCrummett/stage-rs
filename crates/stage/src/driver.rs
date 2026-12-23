@@ -628,7 +628,20 @@ pub fn export_pdf(compiled: Compiled, states: usize, path: &str, code: i32) -> i
     let mut images = |id| {
         textures.get(id).map(|texture| {
             let (width, height, rgba) = texture.base_rgba8();
-            Bitmap { width, height, rgba }
+            // Only a file the shape of the texture, which may be smaller than
+            // the file is (`DEFAULT_MAX_DIMENSION`): anything a program has
+            // put there since is not what is on the disk.
+            let jpeg =
+                session.deck.asset_path(id).and_then(|path| std::fs::read(path).ok()).filter(
+                    |bytes| {
+                        stage_image::jpeg::portable(bytes).is_some_and(|(across, down, _)| {
+                            let shape = f64::from(across) / f64::from(down);
+                            across >= width
+                                && (shape * f64::from(height) / f64::from(width) - 1.0).abs() < 0.01
+                        })
+                    },
+                );
+            Bitmap { width, height, rgba, jpeg }
         })
     };
     // §27 and ADR-0008: text exports as text where the font permits it. The

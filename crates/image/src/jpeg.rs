@@ -412,6 +412,56 @@ pub fn probe(data: &[u8]) -> Result<Info, Error> {
     Err(Error::UnexpectedEnd)
 }
 
+/// Whether another program handed this file will see the picture this one does:
+/// its size, and whether it is grey.
+///
+/// For putting a JPEG into a PDF as it stands. `None` for anything two readers
+/// could disagree about -- four components, twelve bits, lossless or arithmetic
+/// coding, colour stored some way other than YCbCr, a file that stops short --
+/// which is then exported from the pixels this decoder made of it.
+pub fn portable(data: &[u8]) -> Option<(u32, u32, bool)> {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let tail = &data[data.len().saturating_sub(1024)..];
+    if !tail.windows(2).any(|pair| pair == [0xFF, 0xD9]) {
+        return None;
+    }
+    let mut pos = 2;
+    let mut frame = None;
+    loop {
+        if *data.get(pos)? != 0xFF {
+            return None;
+        }
+        let marker = *data.get(pos + 1)?;
+        if marker == 0xFF {
+            pos += 1;
+            continue;
+        }
+        let length = usize::from(read_u16(data, pos + 2).ok()?);
+        let body = data.get(pos + 4..pos + 2 + length.max(2))?;
+        match marker {
+            // Adobe's own segment: transform 1 is YCbCr, and grey says 0.
+            0xEE if body.len() >= 12 && body.starts_with(b"Adobe") && body[11] != 1 => return None,
+            0xC0..=0xC2 => {
+                let [8, h1, h0, w1, w0, count, ids @ ..] = body else { return None };
+                let size = |hi: &u8, lo: &u8| u32::from(u16::from_be_bytes([*hi, *lo]));
+                let grey = match count {
+                    1 => true,
+                    3 if ids.len() >= 9 && [ids[0], ids[3], ids[6]] != *b"RGB" => false,
+                    _ => return None,
+                };
+                frame = Some((size(w1, w0), size(h1, h0), grey));
+            }
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return None,
+            // The first scan: every header there is has been read.
+            0xDA => return frame.filter(|(width, height, _)| *width > 0 && *height > 0),
+            _ => {}
+        }
+        pos += 2 + length.max(2);
+    }
+}
+
 /// Decodes a sequential or progressive JPEG into 8-bit RGBA.
 ///
 /// Alpha is always opaque: JPEG has no alpha channel.

@@ -1840,3 +1840,68 @@ fn quoted_prose_is_set_in_the_text_font_as_one_word() {
     assert!(plain.iter().all(|(_, _, b)| !matches!(b.content, Content::Prose { .. })));
     assert!(plain.iter().any(|(_, _, b)| matches!(b.content, Content::Glyph { .. })));
 }
+
+/// How far below its base's baseline a subscript sits, or above it for a
+/// superscript, in an equation that is one scripted letter.
+fn script_at(ctx: &Context<'_>, source: &str) -> f64 {
+    let (node, problems) = stage_math::parse(source);
+    assert!(problems.is_empty(), "{source}: {problems:?}");
+    pieces(&ctx.layout(&node, Style::DISPLAY)).last().expect("a script").1
+}
+
+#[test]
+fn scripts_on_letters_are_level_whatever_the_letter() {
+    // `p` descends and `b` ascends, and the scripts followed them: the index
+    // of `p_i` was lower than that of `x_i` in the same line.
+    with_context(|ctx| {
+        let level = |sources: &[&str]| {
+            let first = script_at(ctx, sources[0]);
+            for source in sources {
+                assert!((script_at(ctx, source) - first).abs() < 1e-9, "{source}");
+            }
+        };
+        level(&["x_i", "p_i", "y_i", "beta_i", "bold(p)_i", "hat(p)_i"]);
+        level(&["a^2", "b^2", "f^2", "10^2", "hat(f)^2"]);
+        // Something built still has to be cleared.
+        assert!(script_at(ctx, "(a/b)_i") > script_at(ctx, "x_i") + 1.0);
+    });
+}
+
+#[test]
+fn a_number_is_an_ordinary_atom_and_a_unit_stands_off_it() {
+    with_context(|ctx| {
+        let width = |source: &str| ctx.layout(&stage_math::parse(source).0, Style::DISPLAY).width;
+        let gap = |a: &str, b: &str| width(&format!("{a} {b}")) - width(a) - width(b);
+        assert!(gap("12", "x").abs() < 1e-9 && gap("2", "x").abs() < 1e-9);
+        assert!(gap("100", "%").abs() < 1e-9);
+        assert!(gap("100", "\"nT\"") > 1.0 && gap("2", "\"nT\"") > 1.0);
+    });
+}
+
+#[test]
+fn a_function_with_a_hat_is_applied_as_one_without_is() {
+    with_context(|ctx| {
+        let width = |source: &str| ctx.layout(&stage_math::parse(source).0, Style::DISPLAY).width;
+        assert!(width("hat(f)(k)") < width("hat(f) (k)") - 1.0, "no space before the bracket");
+    });
+    // And all of it is over the bar.
+    let (node, _) = stage_math::parse("hat(f)(k)/2");
+    let MathNode::Row(nodes) = &node else { return };
+    assert_eq!(nodes.len(), 1, "one fraction: {node:?}");
+}
+
+#[test]
+fn a_brace_too_wide_to_be_one_glyph_is_an_assembly() {
+    // Drawn as one shape by the lowering; as a row, every joint was a bead.
+    fn assembled(box_: &MathBox) -> bool {
+        match &box_.content {
+            Content::Assembly(parts) => parts.len() > 2,
+            Content::Row(children) => children.iter().any(|child| assembled(&child.box_)),
+            _ => false,
+        }
+    }
+    with_context(|ctx| {
+        let set = |source: &str| ctx.layout(&stage_math::parse(source).0, Style::DISPLAY);
+        assert!(assembled(&set("underbrace(a + b + c + d + e + f + g + h + i + j, n)")));
+    });
+}

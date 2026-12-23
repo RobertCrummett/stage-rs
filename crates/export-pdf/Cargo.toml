@@ -14,5 +14,8 @@ stage-core = { path = "../core" }
 stage-scene = { path = "../scene" }
 stage-image = { path = "../image" }
 
+[dev-dependencies]
+stage-testkit = { path = "../testkit" }
+
 [lints]
 workspace = true

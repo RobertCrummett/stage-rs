@@ -440,6 +440,14 @@ impl MathNode {
                 // this, wrapping a symbol in a row would change the spacing
                 // around it.
                 [only] => only.class(),
+                // Nor is a number, however many digits: `12 x` closes up as
+                // `2 x` does.
+                nodes if nodes.iter().all(|node| {
+                    matches!(node, Self::Symbol { ch, .. } if ch.is_ascii_digit() || *ch == '.')
+                }) && !nodes.is_empty() =>
+                {
+                    Class::Ord
+                }
                 _ => Class::Inner,
             },
             // Ordinary whatever it hides, as TeX's phantoms are: there is

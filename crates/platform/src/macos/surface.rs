@@ -180,10 +180,7 @@ impl Surface {
             if data.is_null() {
                 return None;
             }
-            let bytes = std::slice::from_raw_parts(
-                objc::CFDataGetBytePtr(data),
-                usize::try_from(objc::CFDataGetLength(data)).unwrap_or(0),
-            );
+            let bytes = objc::bytes_of(data);
             let mut pixels = Vec::with_capacity(width * height * BPP);
             for y in 0..height {
                 if let Some(line) = bytes.get(y * row..y * row + width * BPP) {

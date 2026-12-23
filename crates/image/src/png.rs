@@ -97,6 +97,53 @@ pub fn encode_rgba8(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Puts PNG's row filters on samples that are not going into a PNG.
+///
+/// A PDF's `FlateDecode` takes the same filters (`/Predictor 15`), and without
+/// them a photograph hardly compresses. Each row is given whichever filter
+/// leaves the smallest differences, which is the PNG specification's own
+/// suggestion: flat artwork wants none and a photograph wants Paeth.
+///
+/// `stride` is the bytes in a row and `step` the bytes in a pixel. A last row
+/// that is not whole is dropped.
+pub fn filter_rows(samples: &[u8], stride: usize, step: usize) -> Vec<u8> {
+    if stride == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(samples.len() + samples.len() / stride);
+    let zeros = vec![0u8; stride];
+    let mut previous: &[u8] = &zeros;
+    let mut tried = vec![0u8; stride];
+    let mut best = vec![0u8; stride];
+    for row in samples.chunks_exact(stride) {
+        let mut least = u64::MAX;
+        let mut chosen = 0u8;
+        for filter in [0u8, 1, 2, 4] {
+            for i in 0..stride {
+                let (left, corner) =
+                    if i >= step { (row[i - step], previous[i - step]) } else { (0, 0) };
+                let guess = match filter {
+                    1 => left,
+                    2 => previous[i],
+                    4 => paeth(left, previous[i], corner),
+                    _ => 0,
+                };
+                tried[i] = row[i].wrapping_sub(guess);
+            }
+            let cost = tried.iter().map(|b| u64::from(b.cast_signed().unsigned_abs())).sum();
+            if cost < least {
+                least = cost;
+                chosen = filter;
+                std::mem::swap(&mut tried, &mut best);
+            }
+        }
+        out.push(chosen);
+        out.extend_from_slice(&best);
+        previous = row;
+    }
+    out
+}
+
 /// Exposes the stored-block writer to the inflate tests.
 ///
 /// The encoder itself compresses now, so a *stored* stream is no longer
@@ -813,6 +860,25 @@ mod tests {
         for cut in [8, 20, 33, png.len() - 1] {
             assert!(decode(&png[..cut]).is_err(), "truncation at {cut} should fail");
         }
+    }
+
+    #[test]
+    fn filtered_samples_come_back() {
+        // Three rows of grey: a ramp, the same ramp, and noise.
+        let samples: Vec<u8> =
+            [10, 20, 30, 40, 10, 20, 30, 40, 200, 3, 90, 7].map(|v: u8| v).to_vec();
+        let filtered = filter_rows(&samples, 4, 1);
+        assert_eq!(filtered.len(), 3 * 5);
+        assert_eq!(&filtered[5..10], &[2, 0, 0, 0, 0], "a repeated row is nothing at all");
+        let mut previous = vec![0u8; 4];
+        let mut back = Vec::new();
+        for row in filtered.as_chunks::<5>().0 {
+            let mut here = row[1..].to_vec();
+            unfilter(row[0], &mut here, &previous, 1).expect("a filter this file knows");
+            back.extend_from_slice(&here);
+            previous = here;
+        }
+        assert_eq!(back, samples);
     }
 
     #[test]

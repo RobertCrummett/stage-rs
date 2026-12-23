@@ -142,6 +142,21 @@ unsafe extern "C" {
     pub fn CFDataGetLength(data: CFTypeRef) -> isize;
 }
 
+/// What a `CFData` holds: nothing, for an empty one, whose pointer is null.
+///
+/// # Safety
+///
+/// `data` must be a live `CFData`, and outlive the slice.
+pub unsafe fn bytes_of<'a>(data: CFTypeRef) -> &'a [u8] {
+    // SAFETY: the caller's; both only read the object.
+    let (bytes, length) = unsafe { (CFDataGetBytePtr(data), CFDataGetLength(data)) };
+    match usize::try_from(length) {
+        // SAFETY: not null, and Core Foundation says how long it is.
+        Ok(length) if !bytes.is_null() => unsafe { std::slice::from_raw_parts(bytes, length) },
+        _ => &[],
+    }
+}
+
 /// `kCGBitmapByteOrder32Little`: a 32-bit pixel stored least significant byte
 /// first.
 pub const kCGBitmapByteOrder32Little: u32 = 2 << 12;

@@ -166,6 +166,21 @@ pub fn lower(
                     stack.push((cx, cy, cgroup, child));
                 }
             }
+            Content::Assembly(pieces) => {
+                let mut whole = stage_core::PathBuilder::new();
+                for Placed { dx, dy, box_: piece } in pieces {
+                    let Content::Glyph { glyph, size } = &piece.content else { continue };
+                    let Some(outline) = font.outline(*glyph) else {
+                        stats.outlines_missing += 1;
+                        continue;
+                    };
+                    let onto = Transform::translate(Abs::pt(x + dx), Abs::pt(y + dy))
+                        .pre_concat(Transform::uniform_scale(font.scale(*size)));
+                    whole.extend(&outline.transformed(onto));
+                    stats.glyphs += 1;
+                }
+                scene.add_shape(Some(group), Shape::filled(whole.finish(), Paint::solid(color)));
+            }
             Content::Glyph { glyph, size } => {
                 match font.outline(*glyph) {
                     Some(path) => {
@@ -321,7 +336,7 @@ pub fn bounds_of(laid: &MathBox, name: &Name) -> Option<Rect> {
                 Point::new(Abs::pt(x + box_.width), Abs::pt(y + box_.descent)),
             ));
         }
-        if let Content::Row(children) = &box_.content {
+        if let Content::Row(children) | Content::Assembly(children) = &box_.content {
             for Placed { dx, dy, box_: child } in children {
                 stack.push((x + dx, y + dy, child));
             }
@@ -341,7 +356,7 @@ pub fn names(laid: &MathBox) -> Vec<Name> {
         if let Some(name) = &box_.name {
             found.push(name.clone());
         }
-        if let Content::Row(children) = &box_.content {
+        if let Content::Row(children) | Content::Assembly(children) = &box_.content {
             for Placed { box_: child, .. } in children.iter().rev() {
                 stack.push(child);
             }

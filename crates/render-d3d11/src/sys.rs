@@ -297,7 +297,7 @@ pub struct D3D11_SUBRESOURCE_DATA {
 
 /// `D3D11_RENDER_TARGET_VIEW_DESC`.
 ///
-/// The header's union of per-dimension members is a two-word tail here, which
+/// The header's union of per-dimension members is a three-word tail here, which
 /// is enough for the `Texture2D { MipSlice }` case and is the only case this
 /// crate creates. A larger member of that union — `Texture2DArray` is three
 /// words — would need the tail widened before it could be used.
@@ -309,7 +309,7 @@ pub struct D3D11_RENDER_TARGET_VIEW_DESC {
     /// One of the `D3D11_RTV_DIMENSION_*` constants.
     pub ViewDimension: u32,
     /// The union tail: `MipSlice` first.
-    pub union: [u32; 2],
+    pub union: [u32; 3],
 }
 
 /// `D3D11_MAPPED_SUBRESOURCE`, what `Map` fills in.
@@ -438,7 +438,7 @@ pub struct D3D11_INPUT_ELEMENT_DESC {
 
 /// `D3D11_DEPTH_STENCIL_VIEW_DESC`.
 ///
-/// The header union of per-dimension members is a two-word tail, as in
+/// The header union of per-dimension members is a three-word tail, as in
 /// [`D3D11_RENDER_TARGET_VIEW_DESC`]; `Texture2D { MipSlice }` is the only case
 /// this crate creates.
 #[repr(C)]
@@ -451,7 +451,7 @@ pub struct D3D11_DEPTH_STENCIL_VIEW_DESC {
     /// `D3D11_DSV_*` flags; zero for a writable view.
     pub Flags: u32,
     /// The union tail: `MipSlice` first.
-    pub union: [u32; 2],
+    pub union: [u32; 3],
 }
 
 /// `D3D11_DEPTH_STENCILOP_DESC`: what to do to the stencil for one facing.
@@ -2206,8 +2206,9 @@ mod tests {
         assert_eq!(size_of::<D3D11_TEXTURE2D_DESC>(), 44);
         assert_eq!(size_of::<D3D11_VIEWPORT>(), 24);
         assert_eq!(size_of::<DXGI_SAMPLE_DESC>(), 8);
-        assert_eq!(size_of::<D3D11_RENDER_TARGET_VIEW_DESC>(), 16);
-        assert_eq!(size_of::<D3D11_DEPTH_STENCIL_VIEW_DESC>(), 20);
+        // The widest member of each union is three words: `Texture2DArray`.
+        assert_eq!(size_of::<D3D11_RENDER_TARGET_VIEW_DESC>(), 20);
+        assert_eq!(size_of::<D3D11_DEPTH_STENCIL_VIEW_DESC>(), 24);
         assert_eq!(size_of::<D3D11_DEPTH_STENCILOP_DESC>(), 16);
         assert_eq!(size_of::<D3D11_DEPTH_STENCIL_DESC>(), 52);
         assert_eq!(size_of::<D3D11_RENDER_TARGET_BLEND_DESC>(), 32);

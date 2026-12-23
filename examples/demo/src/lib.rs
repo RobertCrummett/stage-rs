@@ -130,10 +130,15 @@ fn figures() -> Content {
         slide_title("What the survey saw"),
         // An SVG figure, parsed into this project's own scene representation:
         // paths rather than a picture, so it stays sharp however far the camera
-        // goes in (§9).
-        place(Top + Left)
-            .at(inches(1.0), inches(2.4))
-            .body(tag("composition", image("tiger.svg").width(inches(4.5)),)),
+        // goes in (§9). Its artwork is black, so it sits on a light panel.
+        place(Top + Left).at(inches(1.0), inches(2.4)).body(tag(
+            "composition",
+            boxed()
+                .fill(hex("#E8E4DA"))
+                .radius(inches(0.12))
+                .inset(inches(0.15))
+                .body(image("tiger.svg").width(inches(4.1)))
+        )),
         place(Top + Left)
             .at(inches(1.0), inches(7.1))
             .body(text("composition, by volume").fill(CGEM).size(pt(28.0)),),
@@ -173,7 +178,7 @@ fn states() -> stage::prelude::Slide {
         slide_title("Where the anomaly sits"),
         place(Top + Left)
             .at(inches(1.0), inches(2.4))
-            .body(tag("grid", image("earth.jpg").width(inches(5.6)),)),
+            .body(tag("grid", image("earth.jpg").width(inches(4.8)),)),
         place(Top + Right).at(inches(-1.2), inches(2.6)).body(tag(
             "reading",
             boxed()

@@ -239,7 +239,8 @@ fn every_example_deck_runs_and_reports_nothing_wrong() {
         // And every state, as a picture, while the executable is still here.
         // Looked at further down, once it is known that this machine can say
         // anything about them.
-        let pictures = pictures_of(&exe, &stem);
+        let pictures = pictures_of(&exe, &stem, PICTURE_WIDTH);
+        let full = AT_FULL_SIZE.contains(&stem.as_str()).then(|| pictures_of(&exe, &stem, 1920));
 
         // Swept up, though it is in nobody's way where it is now: twenty
         // executables with the engine linked into each is a few hundred
@@ -291,6 +292,13 @@ fn every_example_deck_runs_and_reports_nothing_wrong() {
             Ok(pictures) => still_looks_as_it_did(&stem, deck, &pictures),
             Err(why) => panic!("{stem}: `render` failed: {why}"),
         };
+        match full {
+            Some(Ok(pictures)) => {
+                still_looks_as_it_did(&format!("full/{stem}"), deck, &pictures);
+            }
+            Some(Err(why)) => panic!("{stem}: `render` at full size failed: {why}"),
+            None => {}
+        }
         println!("{stem}: ok, {states} state(s) as committed");
     }
 }
@@ -302,23 +310,27 @@ fn every_example_deck_runs_and_reports_nothing_wrong() {
 /// seventy of them are worth committing.
 const PICTURE_WIDTH: u32 = stage::regression::REFERENCE_WIDTH;
 
+/// The decks held at the size they are shown as well.
+///
+/// At [`PICTURE_WIDTH`] a letter is a few pixels across, and an accent beside
+/// its letter, or a bead on a brace, is not in the picture to be compared.
+const AT_FULL_SIZE: [&str; 3] = ["02-text", "07-maths", "19-plot-styles"];
+
 /// Every state of a built deck, as its own `render` writes them.
 ///
 /// Into cargo's temporary directory for this test, which is inside `target`
 /// and so never beside anything a person reads. Cleared first: a deck that
 /// used to have five states and now has four must not be found to have five.
-fn pictures_of(exe: &Path, stem: &str) -> Result<Vec<stage_testkit::Rgba>, String> {
-    let into = Path::new(env!("CARGO_TARGET_TMPDIR")).join("example-pictures").join(stem);
+fn pictures_of(exe: &Path, stem: &str, width: u32) -> Result<Vec<stage_testkit::Rgba>, String> {
+    let into = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("example-pictures")
+        .join(format!("{stem}-{width}"));
     let _ = std::fs::remove_dir_all(&into);
     std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
     let prefix = into.join("state");
 
     let ran = output_within(
-        Command::new(exe)
-            .current_dir(examples())
-            .arg("render")
-            .arg(&prefix)
-            .arg(PICTURE_WIDTH.to_string()),
+        Command::new(exe).current_dir(examples()).arg("render").arg(&prefix).arg(width.to_string()),
         DECK_WITHIN,
     )?;
     if !ran.status.success() {

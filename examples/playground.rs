@@ -229,7 +229,7 @@ fn everything() -> Content {
         ),
         place(Top + Right)
             .at(inches(-1.4), inches(2.2))
-            .body(rotate(-15.0, opacity(0.75, image("tiger.svg").width(inches(4.0))))),
+            .body(rotate(-15.0, opacity(0.75, boxed().fill(hex("#E8E4DA")).radius(inches(0.12)).inset(inches(0.15)).body(image("tiger.svg").width(inches(3.7)))))),
         hint(&[
             "Change something in examples/playground.rs, then rebuild:",
             "  ./scripts/build-deck.sh examples/playground.rs",

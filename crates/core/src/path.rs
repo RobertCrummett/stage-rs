@@ -102,6 +102,15 @@ impl Path {
 
     /// Whether the path contains no segments.
     #[inline]
+    /// The same path with every point put through a transform.
+    pub fn transformed(&self, by: Transform) -> Self {
+        Self {
+            verbs: self.verbs.clone(),
+            points: self.points.iter().map(|point| by.apply(*point)).collect(),
+        }
+    }
+
+    /// Whether there is nothing in it.
     pub fn is_empty(&self) -> bool {
         self.verbs.is_empty()
     }

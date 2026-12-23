@@ -31,6 +31,8 @@
 //! plot zoomed a million times does not hand the renderer coordinates a
 //! million areas wide.
 
+use std::borrow::Cow;
+
 use stage_core::{
     Abs, Angle, Color, Corners, LineCap, LineJoin, NodeId, Paint, Path, Point, Rect, ResourceId,
     Size, Stroke, Transform,
@@ -39,7 +41,7 @@ use stage_doc::plot::{
     Area, BadRange, Border, Guide, GuideKind, Legend, Marker, Marks, Plot, Range, Scale, Series,
     View, marks,
 };
-use stage_doc::{Content, HAlign, VAlign};
+use stage_doc::{Content, HAlign, Item, VAlign};
 use stage_scene::{Image, Plotted, Scene, Shape};
 
 /// What a lowering produced, for diagnostics.
@@ -207,6 +209,18 @@ impl Mapping {
     }
 }
 
+/// A title or an axis's label as it is set: an equation that is all of it is
+/// displayed. It has the line to itself, and set as if it stood in a sentence
+/// its fractions were half the size of the words on the axis beside it.
+fn standing(label: &Content) -> Cow<'_, Content> {
+    match label.items.as_slice() {
+        [Item::Math { source, display: false }] => {
+            Cow::Owned(Item::Math { source: source.clone(), display: true }.into())
+        }
+        _ => Cow::Borrowed(label),
+    }
+}
+
 /// The gap between a tick, its label and whatever is beside that.
 const GAP: Abs = Abs::pt(6.0);
 
@@ -256,7 +270,10 @@ pub fn lower(
     // one. Overwritten below with what was actually drawn.
     let frame = Rect::from_origin_size(origin, size);
     scene.set_plot(parent, Plotted::nothing(frame, plot.fixed));
-    let Some((x_range, y_range)) = plot.ranges_under(view) else {
+    // A view the plot cannot be shown at is the plot whole. Drawing nothing for
+    // it left a plot no gesture could find again, for the rest of the talk.
+    let ranges = plot.ranges_under(view).or_else(|| plot.ranges_under(&View::WHOLE));
+    let Some((x_range, y_range)) = ranges else {
         // Nothing to draw and no range stated. Drawing empty axes would look
         // like a plot of data that happened to be flat.
         //
@@ -294,6 +311,15 @@ pub fn lower(
     let reach = if plot.ticks_inward { Abs::ZERO } else { plot.tick_length.max(Abs::ZERO) };
     let longer = (reach - Abs::pt(4.0)).max(Abs::ZERO);
 
+    let x_label = plot.x.label.as_ref().map(standing);
+    let y_label = plot.y.label.as_ref().map(standing);
+    let title = plot.title.as_ref().map(standing);
+    // An equation can be taller than a line of the plot's lettering.
+    let mut tall = |label: &Option<Cow<'_, Content>>| {
+        label.as_ref().map_or(Abs::ZERO, |label| pen.measure(label).height.max(label_height))
+    };
+    let (x_label_height, y_label_height) = (tall(&x_label), tall(&y_label));
+
     // An axis ticked and not numbered costs the ticks and no more.
     let mut bottom = Abs::ZERO;
     if plot.x.visible {
@@ -302,8 +328,8 @@ pub fn lower(
             false => reach,
         };
     }
-    if plot.x.label.is_some() {
-        bottom = bottom + label_height + GAP;
+    if x_label.is_some() {
+        bottom = bottom + x_label_height + GAP;
     }
     let mut left_margin = Abs::ZERO;
     if plot.y.visible {
@@ -312,12 +338,12 @@ pub fn lower(
             false => reach,
         };
     }
-    if plot.y.label.is_some() {
+    if y_label.is_some() {
         // The y label is rotated a quarter turn, so it costs its *height*.
-        left_margin = left_margin + label_height + GAP;
+        left_margin = left_margin + y_label_height + GAP;
     }
     let mut top = Abs::ZERO;
-    if let Some(title) = &plot.title {
+    if let Some(title) = &title {
         top = pen.measure(title).height + GAP * 1.5;
     }
 
@@ -514,7 +540,7 @@ pub fn lower(
     }
 
     // Axis labels.
-    if let Some(label) = &plot.x.label {
+    if let Some(label) = &x_label {
         // Under the tick labels where there are any, and under the frame where
         // there are not.
         let y = match (plot.x.visible, plot.x.numbered) {
@@ -531,7 +557,7 @@ pub fn lower(
             ink,
         );
     }
-    if let Some(label) = &plot.y.label {
+    if let Some(label) = &y_label {
         // Rotated a quarter turn, about its own centre, then moved to the left
         // margin. Rotating a group is what §11's transforms are for; drawing
         // sideways glyphs would be a second text path.
@@ -545,13 +571,13 @@ pub fn lower(
                 // From the area rather than the box: the same place when the
                 // box holds the margins, and outside the area when it is the
                 // area (`size_is_area`).
-                area.min.x - left_margin + label_height / 2.0 - centre.x,
+                area.min.x - left_margin + y_label_height / 2.0 - centre.x,
                 area.min.y + area.height() / 2.0,
             )
             .pre_concat(Transform::rotate_about(Angle::deg(-90.0), centre)),
         );
     }
-    if let Some(title) = &plot.title {
+    if let Some(title) = &title {
         pen.draw(
             scene,
             parent,
@@ -588,7 +614,10 @@ pub fn lower(
         (along(home.0, x_range, plot.x.scale) * along(home.1, y_range, plot.y.scale)).sqrt();
     for series in &plot.series {
         let grown;
-        let size = series.marker_size_at(magnification);
+        // No bigger than the plot: past that it is a wash of colour, and a
+        // path for the renderer to cut that is as wide as the zoom is deep.
+        let most = series.marker_size.max(area.width().max(area.height()));
+        let size = series.marker_size_at(magnification).min(most);
         let series = match size == series.marker_size {
             true => series,
             false => {

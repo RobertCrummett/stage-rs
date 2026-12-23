@@ -55,6 +55,11 @@ pub enum Content {
     Rule,
     /// Children at offsets from this box's baseline origin.
     Row(Vec<Placed>),
+    /// The overlapping pieces of one stretched glyph: a tall bracket, a wide
+    /// brace. A row in every way but one, which is that it is drawn as a
+    /// single shape -- each piece painted by itself put the soft edge of the
+    /// overlap down twice, and a long brace had a bead at every joint.
+    Assembly(Vec<Placed>),
     /// Nothing. Spacing boxes and empty nodes.
     Empty,
 }
@@ -377,7 +382,7 @@ impl<'a> Context<'a> {
             italic: 0.0,
             class: Class::Ord,
             name: None,
-            content: Content::Row(children),
+            content: Content::Assembly(children),
         })
     }
 
@@ -583,10 +588,12 @@ impl<'a> Context<'a> {
                 .map(|path| path.tight_bounds(Transform::IDENTITY, BOUNDS_TOLERANCE))
                 .filter(|bounds| !bounds.is_empty())
                 .map_or(0.0, |bounds| self.units(-bounds.max.y.to_pt(), style)),
-            Content::Row(children) if !children.is_empty() => children
-                .iter()
-                .map(|child| self.ink_bottom(&child.box_, style) - child.dy)
-                .fold(f64::INFINITY, f64::min),
+            Content::Row(children) | Content::Assembly(children) if !children.is_empty() => {
+                children
+                    .iter()
+                    .map(|child| self.ink_bottom(&child.box_, style) - child.dy)
+                    .fold(f64::INFINITY, f64::min)
+            }
             _ => -box_.descent,
         }
     }
@@ -603,7 +610,7 @@ impl<'a> Context<'a> {
                 .map(|path| path.tight_bounds(Transform::IDENTITY, BOUNDS_TOLERANCE))
                 .filter(|bounds| !bounds.is_empty())
                 .map(|b| (self.units(b.min.x.to_pt(), style), self.units(b.max.x.to_pt(), style))),
-            Content::Row(children) => children
+            Content::Row(children) | Content::Assembly(children) => children
                 .iter()
                 .filter_map(|child| {
                     let (from, to) = self.ink_span(&child.box_, style)?;
@@ -654,13 +661,20 @@ impl<'a> Context<'a> {
                 }
                 right
             }
-            Content::Row(children) => children.iter().fold(None, |right, child| {
-                // A child `dy` below this baseline sees the band `dy` higher.
-                match self.ink_right_between(&child.box_, low + child.dy, high + child.dy, style) {
-                    Some(x) => further(right, x + child.dx),
-                    None => right,
-                }
-            }),
+            Content::Row(children) | Content::Assembly(children) => {
+                children.iter().fold(None, |right, child| {
+                    // A child `dy` below this baseline sees the band `dy` higher.
+                    match self.ink_right_between(
+                        &child.box_,
+                        low + child.dy,
+                        high + child.dy,
+                        style,
+                    ) {
+                        Some(x) => further(right, x + child.dx),
+                        None => right,
+                    }
+                })
+            }
             _ => None,
         }
     }
@@ -1009,7 +1023,7 @@ impl<'a> Context<'a> {
             italic: 0.0,
             class: Class::Ord,
             name: None,
-            content: Content::Row(children),
+            content: Content::Assembly(children),
         }
     }
 
@@ -1411,9 +1425,14 @@ impl<'a> Context<'a> {
         // superscript has cleared the lean itself.
         let mut lean = 0.0;
 
-        for (node, &class) in nodes.iter().zip(&classes) {
+        for (index, (node, &class)) in nodes.iter().zip(&classes).enumerate() {
             if let Some(prev) = previous {
-                x += spacing(prev, class).points(style, em);
+                let mut space = spacing(prev, class);
+                // A unit stands off its number: `100 "nT"`.
+                if index > 0 && is_number(&nodes[index - 1]) && is_words(node) {
+                    space = crate::Space::Thin;
+                }
+                x += space.points(style, em);
             }
             x += lean;
             let mut child = self.layout(node, style);
@@ -1568,7 +1587,13 @@ impl<'a> Context<'a> {
                 bare = untag(inner);
                 accented = true;
             }
-            if accented {
+            if is_one_character(bare) && bare.class() != Class::Op {
+                // Rule 18a of TeX's Appendix G: scripts on a letter or a
+                // number go where the font says, whatever its shape, so the
+                // indices of `x_i` and `p_i` are level and so are the squares
+                // of `a^2 + b^2`. Only something built has to be cleared.
+                (0.0, 0.0)
+            } else if accented {
                 let bare_box = self.layout(bare, style);
                 (bare_box.ascent, bare_box.descent)
             } else {
@@ -1728,6 +1753,35 @@ fn untag(node: &MathNode) -> &MathNode {
     cursor
 }
 
+/// Whether a node is a number: one or more digits, and a decimal point among
+/// them.
+fn is_number(node: &MathNode) -> bool {
+    let digit = |node: &MathNode| matches!(node, MathNode::Symbol { ch, .. } if ch.is_ascii_digit() || *ch == '.');
+    match untag(node) {
+        MathNode::Row(nodes) => !nodes.is_empty() && nodes.iter().all(digit),
+        node => digit(node),
+    }
+}
+
+/// Whether a node is words: quoted text that does not begin with a space of
+/// its own.
+fn is_words(node: &MathNode) -> bool {
+    match untag(node) {
+        MathNode::Text(text) => text.chars().next().is_some_and(|ch| !ch.is_whitespace()),
+        MathNode::Alphabet { node, .. } => is_words(node),
+        _ => false,
+    }
+}
+
+/// Whether a node is a letter, in whatever alphabet, or a number.
+fn is_one_character(node: &MathNode) -> bool {
+    match untag(node) {
+        MathNode::Symbol { .. } => true,
+        MathNode::Alphabet { node, .. } => is_one_character(node),
+        node => is_number(node),
+    }
+}
+
 /// Walks a laid-out box, calling `visit` with each drawable and its absolute
 /// offset from the root's baseline origin.
 ///
@@ -1738,7 +1792,7 @@ pub fn visit(root: &MathBox, mut visit: impl FnMut(f64, f64, &MathBox)) {
     let mut stack = vec![(0.0f64, 0.0f64, root)];
     while let Some((x, y, box_)) = stack.pop() {
         match &box_.content {
-            Content::Row(children) => {
+            Content::Row(children) | Content::Assembly(children) => {
                 // Reversed, so popping yields source order — which is draw
                 // order, and §12 requires it be deterministic.
                 for child in children.iter().rev() {

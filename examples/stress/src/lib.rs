@@ -116,12 +116,12 @@ fn slide_number(n: usize) -> Slide {
         place(Top + Left)
             .at(inches(0.8), inches(1.5))
             .body(tag("prose", boxed().width(inches(6.4)).body(paragraph(n).leading(em(0.45))))),
+        subject(n, kind),
         place(Bottom + Right)
             .at(inches(-0.5), inches(-0.4))
             .body(counter("page") + text(" / ") + counter("total"))
             .size(pt(24.0))
             .fill(DIM),
-        subject(n, kind),
     ];
 
     // A third of the slides have steps, which is roughly what a real talk has
@@ -164,9 +164,14 @@ fn subject(n: usize, kind: Kind) -> Content {
             "subject",
             image(if n.is_multiple_of(2) { "earth.jpg" } else { "mars.jpg" }).width(inches(7.4)),
         )),
-        Kind::Vector => place(Top + Right)
-            .at(inches(-0.8), inches(1.5))
-            .body(tag("subject", image("tiger.svg").width(inches(6.4)))),
+        Kind::Vector => place(Top + Right).at(inches(-0.8), inches(1.5)).body(tag(
+            "subject",
+            boxed()
+                .fill(hex("#E8E4DA"))
+                .radius(inches(0.12))
+                .inset(inches(0.15))
+                .body(image("tiger.svg").width(inches(6.1))),
+        )),
         // A *different* frame on every slide that has one, so the texture
         // cache holds many distinct figures rather than the same three over
         // and over. That is what makes eviction something a test can watch.

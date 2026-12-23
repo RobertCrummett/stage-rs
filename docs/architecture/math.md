@@ -49,6 +49,10 @@ target, then takes up the slack by overlapping the joints further. Overlap is
 bounded below by the font's `minConnectorOverlap` (20 here) and above by the
 shorter connector at each joint, so a piece count spans a *range* of lengths.
 
+The pieces overlap, and are drawn as **one shape** (`Content::Assembly`, whose
+outlines the lowering joins). Painted one at a time, each put the soft edge of
+the overlap down again and a long brace had a bead at every joint.
+
 Two choices worth stating:
 
 - **Slack is spread evenly across joints**, not piled onto the first. Piling it
@@ -185,6 +189,12 @@ minimum, and -- with both present -- clearing each other.
 
 When a sub/superscript pair is too tight, the **subscript** moves first. Moving
 the superscript would detach it from its base; `x_i^2` should read as attached.
+
+**On a letter or a number the shifts are the font's and nothing else** (TeX's
+rule 18a). `p` descends and `b` ascends, and clearing them put the index of
+`p_i` below that of `x_i` in the same line and the square of `b^2` above that of
+`a^2`. Only something built -- a bracket, a fraction, a group -- has to be
+cleared.
 
 ### Two asymmetries that are deliberate
 
@@ -537,11 +547,16 @@ tall bracket standing alone -- a column of brackets in a table whose fractions
 are centred between them. Together they let `mat(...)` with no brackets align
 three equations part by part.
 
-**Still open:** a group of digits is a row and so is spaced as a subformula
-(`MathNode::class` gives a row of more than one `Inner`), which puts a thin space
-between `100` and a following `%` or letter. The fix is to class a digit group
-`Ord`; it moves every reference image with a multi-digit number beside a
-letter, so it is left for a pass that looks at each of them.
+**A number is an ordinary atom**, however many digits it has: `12x` closes up as
+`2x` does and `100%` has no gap in it. As a row of several nodes it used to be
+spaced as a subformula. What does stand off a number is a quoted word, because
+that is a unit: `100 "nT"` gets a thin space whether or not one was written
+inside the quotation marks.
+
+**A bracket written against an accent or an alphabet belongs to it.**
+`hat(f)(k)` and `bold(u)(k)` are set as `f(k)` is, with no gap, and all of
+`hat(f)(k)/2` is over the bar. With a space before the bracket, `hat(f) (k)`,
+it is a factor.
 
 ## Reading the notation
 

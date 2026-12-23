@@ -322,10 +322,22 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             };
-            out.push(node);
+            // `hat(f)(k)` and `bold(u)(k)` are the function applied, as `f(k)`
+            // is: one thing, with no space before the bracket, and all of it
+            // over the bar in `hat(f)(k)/2`. Only where the bracket is written
+            // against the name; after a space it is a factor.
+            let applied = ch == '('
+                && self.source[..before].ends_with(')')
+                && matches!(out.last(), Some(MathNode::Accent { .. } | MathNode::Alphabet { .. }));
+            if applied {
+                let head = out.pop().expect("just looked at");
+                out.push(MathNode::row([head, MathNode::classed_node(Class::Ord, node)]));
+            } else {
+                out.push(node);
+            }
 
             // Postfix operators bind to what was just produced.
-            self.postfix(&mut out, ch == '(');
+            self.postfix(&mut out, ch == '(' && !applied);
         }
         out
     }

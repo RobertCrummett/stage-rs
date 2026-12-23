@@ -74,7 +74,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use stage_core::{Abs, Color, Link, ResourceId};
-use stage_scene::Scene;
+use stage_scene::{NodeKind, Scene};
 
 use object::{Ref, Writer, number, uri};
 
@@ -95,7 +95,19 @@ pub struct Bitmap {
     pub height: u32,
     /// `width * height * 4` bytes.
     pub rgba: Vec<u8>,
+    /// The JPEG these pixels came out of, when they came out of one.
+    ///
+    /// Goes into the file as it is if other readers will see the same picture
+    /// in it ([`stage_image::jpeg::portable`]): a photograph costs what it
+    /// costs on disk, and is not compressed a second time.
+    pub jpeg: Option<Vec<u8>>,
 }
+
+/// The finest a figure is stored, in pixels per inch of the largest it is drawn.
+///
+/// What a printer wants of a photograph. A figure is reduced by a whole number,
+/// so one that is reduced at all is still at least this fine.
+const FINEST: f64 = 300.0;
 
 /// How the pages are set up.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,6 +167,16 @@ pub fn export(
         return (finish(writer, pages_ref, metadata, &mut problems), problems);
     }
 
+    // ISO 32000-1 annex C: a reader need not take a page more than two hundred
+    // inches across, and some show it cut off without a word.
+    if page_width.max(page_height) > 14_400.0 {
+        problems.push(format!(
+            "the page is {:.0} x {:.0} inches, and some PDF readers do not show one past 200",
+            page_width / 72.0,
+            page_height / 72.0
+        ));
+    }
+
     // Embedded once and shared: a figure on six slides is one XObject, which is
     // the difference between a readable file and a hundred megabytes (§31).
     let mut embedded: BTreeMap<ResourceId, Ref> = BTreeMap::new();
@@ -200,6 +222,8 @@ pub fn export(
     let mut nowhere: BTreeSet<stage_core::Name> = BTreeSet::new();
     let mut refused: BTreeSet<Box<str>> = BTreeSet::new();
 
+    let largest = largest_drawn(scenes);
+
     for (index, scene) in scenes.iter().enumerate() {
         // Scoped so that the borrows this closure holds are given back before
         // the page below wants the writer again.
@@ -225,7 +249,8 @@ pub fn export(
                     // fire; it costs one comparison and turns a corrupt page into
                     // a sentence.
                     Some(bitmap) if usable(&bitmap) => {
-                        embedded.insert(id, write_image(writer, &bitmap));
+                        let inches = largest.get(&id).copied().unwrap_or_default();
+                        embedded.insert(id, write_image(writer, &bitmap, inches));
                         true
                     }
                     Some(bitmap) => {
@@ -509,39 +534,121 @@ fn text_fonts(scenes: &[Scene]) -> BTreeSet<u16> {
     out
 }
 
-/// Writes an image XObject, with a soft mask if it has any transparency.
-fn write_image(writer: &mut Writer, bitmap: &Bitmap) -> Ref {
-    let pixels = (bitmap.width as usize) * (bitmap.height as usize);
-    let mut rgb = Vec::with_capacity(pixels * 3);
-    let mut alpha = Vec::with_capacity(pixels);
-    let mut transparent = false;
-    for chunk in bitmap.rgba.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&chunk[..3]);
-        alpha.push(chunk[3]);
-        transparent |= chunk[3] != 255;
+/// The largest each picture is drawn on any page, across and down, in inches.
+fn largest_drawn(scenes: &[Scene]) -> BTreeMap<ResourceId, (f64, f64)> {
+    let mut out: BTreeMap<ResourceId, (f64, f64)> = BTreeMap::new();
+    for scene in scenes {
+        for node in scene.nodes() {
+            let (NodeKind::Image(image) | NodeKind::Video(image)) = &node.kind else { continue };
+            let onto = scene.world_transform(node.id);
+            let across = image.size.width.to_pt() / 72.0 * onto.a.hypot(onto.b);
+            let down = image.size.height.to_pt() / 72.0 * onto.c.hypot(onto.d);
+            let most = out.entry(image.resource).or_default();
+            *most = (most.0.max(across), most.1.max(down));
+        }
     }
+    out
+}
+
+/// How many pixels of a picture become one, along one side.
+fn reduction(pixels: u32, inches: f64) -> u32 {
+    let times = f64::from(pixels) / (inches * FINEST);
+    // Drawn at no size, or at one that is not a number: left alone.
+    if times.is_finite() && times >= 2.0 { (times as u32).min(pixels) } else { 1 }
+}
+
+/// A picture with every `across` by `down` pixels averaged into one, weighted
+/// by how opaque they are so that nothing bleeds in from under a clear edge.
+fn reduced(bitmap: &Bitmap, across: u32, down: u32) -> Bitmap {
+    let (width, height) = (bitmap.width.div_ceil(across), bitmap.height.div_ceil(down));
+    let stride = bitmap.width as usize * 4;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    let mut sums = vec![[0u64; 5]; width as usize];
+    for rows in bitmap.rgba.chunks(stride * down as usize) {
+        sums.fill([0; 5]);
+        for row in rows.chunks_exact(stride) {
+            for (sum, block) in sums.iter_mut().zip(row.chunks(across as usize * 4)) {
+                for pixel in block.as_chunks::<4>().0 {
+                    let alpha = u64::from(pixel[3]);
+                    for channel in 0..3 {
+                        sum[channel] += u64::from(pixel[channel]) * alpha;
+                    }
+                    sum[3] += alpha;
+                    sum[4] += 1;
+                }
+            }
+        }
+        for [r, g, b, alpha, count] in &sums {
+            let mean = |sum: &u64, over: u64| ((sum + over / 2) / over.max(1)) as u8;
+            rgba.extend([mean(r, *alpha), mean(g, *alpha), mean(b, *alpha), mean(alpha, *count)]);
+        }
+    }
+    Bitmap { width, height, rgba, jpeg: None }
+}
+
+/// Writes an image XObject, with a soft mask if it has any transparency.
+///
+/// `inches` is the largest it is drawn, across and down.
+fn write_image(writer: &mut Writer, bitmap: &Bitmap, inches: (f64, f64)) -> Ref {
+    let (across, down) = (reduction(bitmap.width, inches.0), reduction(bitmap.height, inches.1));
+    let smaller = (across > 1 || down > 1).then(|| reduced(bitmap, across, down));
+
+    // The file as it stands, unless the picture is drawn so small that its
+    // reduced pixels take less room than the photograph before they are even
+    // compressed.
+    if let Some(jpeg) = &bitmap.jpeg
+        && let Some((width, height, grey)) = stage_image::jpeg::portable(jpeg)
+        && smaller.as_ref().is_none_or(|small| small.rgba.len() / 4 * 3 > jpeg.len())
+    {
+        let space = if grey { "DeviceGray" } else { "DeviceRGB" };
+        return writer.add_plain_stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} \
+                 /ColorSpace /{space} /BitsPerComponent 8 /Filter /DCTDecode"
+            ),
+            jpeg,
+        );
+    }
+
+    let bitmap = smaller.as_ref().unwrap_or(bitmap);
+    let pixels = bitmap.rgba.as_chunks::<4>().0;
+    let transparent = pixels.iter().any(|pixel| pixel[3] != 255);
+    let grey = pixels.iter().all(|[r, g, b, _]| r == g && g == b);
 
     // The mask has to exist before the image can name it.
     let mask = transparent.then(|| {
-        writer.add_stream(
-            &format!(
-                "/Type /XObject /Subtype /Image /Width {} /Height {} \
-                 /ColorSpace /DeviceGray /BitsPerComponent 8",
-                bitmap.width, bitmap.height
-            ),
-            &alpha,
-        )
+        let alpha: Vec<u8> = pixels.iter().map(|pixel| pixel[3]).collect();
+        write_samples(writer, bitmap, 1, &alpha, "")
     });
-
-    let mut dict = format!(
-        "/Type /XObject /Subtype /Image /Width {} /Height {} \
-         /ColorSpace /DeviceRGB /BitsPerComponent 8",
-        bitmap.width, bitmap.height
-    );
-    if let Some(mask) = mask {
-        let _ = write!(dict, " /SMask {mask}");
+    let extra = mask.map_or_else(String::new, |mask| format!(" /SMask {mask}"));
+    if grey {
+        let samples: Vec<u8> = pixels.iter().map(|pixel| pixel[0]).collect();
+        write_samples(writer, bitmap, 1, &samples, &extra)
+    } else {
+        let samples: Vec<u8> = pixels.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]).collect();
+        write_samples(writer, bitmap, 3, &samples, &extra)
     }
-    writer.add_stream(&dict, &rgb)
+}
+
+/// Writes one plane of samples, of one channel or three, as an image XObject.
+fn write_samples(
+    writer: &mut Writer,
+    bitmap: &Bitmap,
+    channels: usize,
+    samples: &[u8],
+    extra: &str,
+) -> Ref {
+    let (width, height) = (bitmap.width, bitmap.height);
+    let space = if channels == 1 { "DeviceGray" } else { "DeviceRGB" };
+    let filtered = stage_image::png::filter_rows(samples, width as usize * channels, channels);
+    writer.add_deflated_stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {height} \
+             /ColorSpace /{space} /BitsPerComponent 8{extra} /DecodeParms << /Predictor 15 \
+             /Colors {channels} /BitsPerComponent 8 /Columns {width} >>"
+        ),
+        &filtered,
+    )
 }
 
 /// Writes a link annotation over a rectangle (§13, §56).
@@ -1580,7 +1687,7 @@ endstream"
         let mut asked = 0;
         let mut images = |_: ResourceId| {
             asked += 1;
-            Some(Bitmap { width: 1, height: 1, rgba: vec![255, 0, 0, 255] })
+            Some(Bitmap { width: 1, height: 1, rgba: vec![255, 0, 0, 255], jpeg: None })
         };
         let (bytes, problems) = exported(&scenes, &mut images, &mut no_fonts);
         assert_eq!(asked, 1, "asked for the same figure three times");
@@ -1590,13 +1697,77 @@ endstream"
         assert_eq!(text.matches("/Im0 ").count(), 3, "but named on all three pages");
     }
 
+    /// One picture on one page, a hundred points across and fifty down.
+    fn with_picture(bitmap: Bitmap) -> Vec<u8> {
+        let resource = ResourceId::from_raw(std::num::NonZeroU32::new(1).expect("nonzero"));
+        let mut scene = Scene::new();
+        scene.add_image(None, Image::new(resource, Size::new(Abs::pt(100.0), Abs::pt(50.0))));
+        let mut images = |_: ResourceId| Some(bitmap.clone());
+        exported(&[scene], &mut images, &mut no_fonts).0
+    }
+
+    #[test]
+    fn a_figure_far_finer_than_it_is_drawn_is_reduced() {
+        // 100pt at 300 to the inch is 417 pixels, so 2000 is four times over
+        // and 1000 by 500 is only a little more than that and is left alone.
+        let solid = |width: u32, height: u32| Bitmap {
+            width,
+            height,
+            rgba: [9, 90, 200, 255].repeat((width * height) as usize),
+            jpeg: None,
+        };
+        let text = text_of(&with_picture(solid(2000, 1000)));
+        assert!(text.contains("/Width 500 /Height 250"), "reduced by four");
+        let text = text_of(&with_picture(solid(800, 400)));
+        assert!(text.contains("/Width 800 /Height 400"), "not twice too fine, so left alone");
+    }
+
+    #[test]
+    fn a_reduced_edge_does_not_take_the_colour_under_what_is_clear() {
+        // Red beside clear green: half as opaque, and still red.
+        let bitmap = Bitmap {
+            width: 3,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 0, 7, 8, 9, 255],
+            jpeg: None,
+        };
+        let small = reduced(&bitmap, 2, 1);
+        assert_eq!((small.width, small.height), (2, 1));
+        assert_eq!(small.rgba, [255, 0, 0, 128, 7, 8, 9, 255], "and the odd one out is kept");
+    }
+
+    #[test]
+    fn a_photograph_goes_in_as_the_file_it_was() {
+        let jpeg =
+            std::fs::read(stage_testkit::required("examples/assets/mars.jpg")).expect("read");
+        let image = stage_image::decode(&jpeg).expect("decodes");
+        let bitmap = Bitmap {
+            width: image.width,
+            height: image.height,
+            rgba: image.pixels,
+            jpeg: Some(jpeg.clone()),
+        };
+        let written = |inches: (f64, f64)| {
+            let mut writer = Writer::new();
+            let at = write_image(&mut writer, &bitmap, inches);
+            writer.finish(at, None)
+        };
+        // Drawn a fifth of an inch across, its reduced pixels are far less.
+        assert!(!text_of(&written((0.2, 0.2))).contains("/DCTDecode"));
+
+        let bytes = written((16.0, 9.0));
+        assert!(text_of(&bytes).contains("/Filter /DCTDecode"));
+        assert!(bytes.windows(jpeg.len()).any(|here| here == jpeg), "byte for byte");
+    }
+
     #[test]
     fn a_transparent_image_gets_a_soft_mask() {
         let resource = ResourceId::from_raw(std::num::NonZeroU32::new(1).expect("nonzero"));
         let mut scene = Scene::new();
         scene.add_image(None, Image::new(resource, Size::new(Abs::pt(10.0), Abs::pt(10.0))));
-        let mut images =
-            |_: ResourceId| Some(Bitmap { width: 1, height: 1, rgba: vec![0, 0, 0, 128] });
+        let mut images = |_: ResourceId| {
+            Some(Bitmap { width: 1, height: 1, rgba: vec![0, 0, 0, 128], jpeg: None })
+        };
         let text = text_of(&exported(&[scene], &mut images, &mut no_fonts).0);
         assert!(text.contains("/SMask"));
         assert!(text.contains("/DeviceGray"));
@@ -1607,8 +1778,9 @@ endstream"
         let resource = ResourceId::from_raw(std::num::NonZeroU32::new(1).expect("nonzero"));
         let mut scene = Scene::new();
         scene.add_image(None, Image::new(resource, Size::new(Abs::pt(10.0), Abs::pt(10.0))));
-        let mut images =
-            |_: ResourceId| Some(Bitmap { width: 1, height: 1, rgba: vec![9, 9, 9, 255] });
+        let mut images = |_: ResourceId| {
+            Some(Bitmap { width: 1, height: 1, rgba: vec![9, 9, 9, 255], jpeg: None })
+        };
         let text = text_of(&exported(&[scene], &mut images, &mut no_fonts).0);
         assert!(!text.contains("/SMask"));
     }
@@ -1638,8 +1810,9 @@ endstream"
         let group = scene.add_group(None);
         scene.set_opacity(group, 0.35);
         scene.add_image(Some(group), Image::new(resource, Size::new(Abs::pt(10.0), Abs::pt(10.0))));
-        let mut images =
-            |_: ResourceId| Some(Bitmap { width: 1, height: 1, rgba: vec![9, 9, 9, 255] });
+        let mut images = |_: ResourceId| {
+            Some(Bitmap { width: 1, height: 1, rgba: vec![9, 9, 9, 255], jpeg: None })
+        };
         let bytes = exported(&[scene], &mut images, &mut no_fonts).0;
         assert!(text_of(&bytes).contains("/ca 0.35"), "the figure should carry the group opacity");
         assert!(streams(&bytes).contains(" gs"), "and the page should select it");
@@ -1731,12 +1904,12 @@ endstream"
         let resource = ResourceId::from_raw(std::num::NonZeroU32::new(1).expect("nonzero"));
         for bitmap in [
             // Four pixels claimed, one supplied.
-            Bitmap { width: 2, height: 2, rgba: vec![255, 0, 0, 255] },
+            Bitmap { width: 2, height: 2, rgba: vec![255, 0, 0, 255], jpeg: None },
             // More than claimed, which is the same disagreement the other way.
-            Bitmap { width: 1, height: 1, rgba: vec![0; 64] },
+            Bitmap { width: 1, height: 1, rgba: vec![0; 64], jpeg: None },
             // No pixels at all.
-            Bitmap { width: 0, height: 0, rgba: Vec::new() },
-            Bitmap { width: 4, height: 0, rgba: Vec::new() },
+            Bitmap { width: 0, height: 0, rgba: Vec::new(), jpeg: None },
+            Bitmap { width: 4, height: 0, rgba: Vec::new(), jpeg: None },
         ] {
             let mut scene = Scene::new();
             square(&mut scene, 0.0, Color::WHITE);
@@ -1817,8 +1990,9 @@ endstream"
 
         scene.add_image(None, Image::new(resource, Size::new(Abs::ZERO, Abs::ZERO)));
 
-        let mut images =
-            |_: ResourceId| Some(Bitmap { width: 3, height: 3, rgba: vec![1, 2, 3, 4] });
+        let mut images = |_: ResourceId| {
+            Some(Bitmap { width: 3, height: 3, rgba: vec![1, 2, 3, 4], jpeg: None })
+        };
         let (bytes, problems) =
             exported(&[Scene::new(), scene, Scene::new()], &mut images, &mut no_fonts);
 

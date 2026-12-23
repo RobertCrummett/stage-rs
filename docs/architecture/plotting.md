@@ -359,6 +359,12 @@ another reading `0.0001` is a column a reader has to translate half of.
 
 ## Ticks
 
+A number is written for a reader rather than for a program: a true minus sign,
+not a hyphen, and a power of ten as one, with its exponent raised (`written`, in
+`stage_doc::plot`). Below, `1e-12` is only how the value is said here. A title
+or an axis label that is an equation and nothing else is set in display style,
+since it has the line to itself.
+
 Chosen at round values near the requested count, and written with as many
 decimals as the interval needs. The one rule beyond formatting is that a tick
 never reads **-0**: negative zero is a real float and an unreadable label, and

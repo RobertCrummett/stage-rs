@@ -36,7 +36,7 @@
 
 use stage_core::{Abs, Color};
 
-use crate::{Align, Content, Format, HAlign, Relative, VAlign};
+use crate::{Align, Content, Format, HAlign, Item, Relative, VAlign};
 
 /// A plot.
 #[derive(Clone, PartialEq, Debug)]
@@ -1284,16 +1284,10 @@ pub fn marks(axis: &Axis, range: Range) -> Marks {
                         .filter(|k| (k - first) % stride == 0)
                         .map(|k| {
                             let at = 10f64.powi(k);
-                            let label = Content::from(match &axis.format {
-                                Some(format) if format.decimals.is_some() => format.apply(at),
-                                Some(format) => format!(
-                                    "{}{}{}",
-                                    format.prefix,
-                                    decade_label(k, plain),
-                                    format.suffix
-                                ),
-                                None => decade_label(k, plain),
-                            });
+                            let label = match &axis.format {
+                                Some(format) if format.decimals.is_some() => number(axis, at, 0),
+                                _ => written(axis, &decade_label(k, plain)),
+                            };
                             Mark { at, label }
                         })
                         .collect()
@@ -1362,15 +1356,46 @@ fn number(axis: &Axis, value: f64, decimals: usize) -> Content {
         usize::MAX => format!("{value}"),
         _ => tick_label(value, decimals),
     };
-    Content::from(match &axis.format {
-        // A format that states its decimals is taken at its word. One that
-        // only adds a unit leaves the digits to the interval, so every tick on
-        // the axis is written to the same place: `0.0%`, `2.5%`, `5.0%` rather
-        // than `0%`, `2.5%`, `5%`.
-        Some(format) if format.decimals.is_some() => format.apply(value),
-        Some(format) => format!("{}{}{}", format.prefix, chosen(), format.suffix),
+    // A format that states its decimals is taken at its word. One that only
+    // adds a unit leaves the digits to the interval, so every tick on the axis
+    // is written to the same place: `0.0%`, `2.5%`, `5.0%` rather than `0%`,
+    // `2.5%`, `5%`.
+    let stated = axis.format.as_ref().and_then(|format| format.decimals);
+    let digits = match stated {
+        Some(_) => crate::Format { decimals: stated, ..Default::default() }.apply(value),
         None => chosen(),
-    })
+    };
+    written(axis, &digits)
+}
+
+/// A number set for reading, between whatever the axis puts either side of it.
+///
+/// `digits` is as a program writes it. What is drawn has a minus sign for its
+/// hyphen, and for `2e-12` the power of ten itself, its exponent raised, in the
+/// plot's own font.
+fn written(axis: &Axis, digits: &str) -> Content {
+    let minus = |digits: &str| digits.replace('-', "\u{2212}");
+    let (prefix, suffix) = match &axis.format {
+        Some(format) => (format.prefix.as_str(), format.suffix.as_str()),
+        None => ("", ""),
+    };
+    let Some((mantissa, exponent)) = digits.split_once('e') else {
+        return Content::from(format!("{prefix}{}{suffix}", minus(digits)));
+    };
+    let base = match mantissa {
+        "1" => "10".to_string(),
+        "-1" => minus("-10"),
+        other => format!("{}\u{d7}10", minus(other)),
+    };
+    let power = format!("\"{base}\"^\"{}\"", minus(exponent));
+    let mut items = vec![Item::Math { source: power, display: false }];
+    if !prefix.is_empty() {
+        items.insert(0, Item::Text { text: prefix.to_string(), style: Default::default() });
+    }
+    if !suffix.is_empty() {
+        items.push(Item::Text { text: suffix.to_string(), style: Default::default() });
+    }
+    Content { items }
 }
 
 #[cfg(test)]
@@ -1387,6 +1412,7 @@ mod tests {
             .iter()
             .map(|mark| match mark.label.items.first() {
                 Some(crate::Item::Text { text, .. }) => text.clone(),
+                Some(crate::Item::Math { source, .. }) => source.replace('"', ""),
                 other => panic!("a tick that reads {other:?}"),
             })
             .collect()
@@ -1641,9 +1667,35 @@ mod tests {
         // a reader has to translate half of.
         let axis = Axis { scale: Scale::Log, ticks: Ticks::About(8), ..Axis::default() };
         let wide = marks(&axis, Range { lo: 1e-6, hi: 10.0 });
-        assert_eq!(said(&wide), ["1e-6", "1e-5", "1e-4", "1e-3", "1e-2", "1e-1", "1e0", "1e1"]);
+        assert_eq!(
+            said(&wide),
+            [
+                "10^\u{2212}6",
+                "10^\u{2212}5",
+                "10^\u{2212}4",
+                "10^\u{2212}3",
+                "10^\u{2212}2",
+                "10^\u{2212}1",
+                "10^0",
+                "10^1"
+            ]
+        );
         let narrow = marks(&axis, Range { lo: 1e-3, hi: 1e4 });
         assert_eq!(said(&narrow), ["0.001", "0.01", "0.1", "1", "10", "100", "1000", "10000"]);
+    }
+
+    #[test]
+    fn a_number_on_an_axis_is_set_for_reading() {
+        let plain = marks(&Axis::default(), Range { lo: -1.0, hi: 1.0 });
+        assert_eq!(said(&plain)[0], "\u{2212}1.0", "a minus sign, not a hyphen");
+        let small = marks(&Axis::default(), Range { lo: -2e-12, hi: 2e-12 });
+        assert_eq!(said(&small)[0], "\u{2212}2\u{d7}10^\u{2212}12");
+        // A unit goes after the power, as text of its own.
+        let format = Format { suffix: " Hz".into(), ..Format::default() };
+        let axis = Axis { scale: Scale::Log, format: Some(format), ..Axis::default() };
+        let label = &marks(&axis, Range { lo: 1e-7, hi: 1e3 }).major[0].label;
+        assert_eq!(label.items.len(), 2, "{label:?}");
+        assert!(matches!(&label.items[1], crate::Item::Text { text, .. } if text == " Hz"));
     }
 
     #[test]

@@ -1951,7 +1951,9 @@ they were not.** They are single-file decks with a `main`, so
 the ladder a newcomer learns from was the least-watched thing in the repository.
 `crates/stage/tests/decks_compile.rs` already built and ran each one; it now
 also asks each built deck to `render` and compares every state it writes with
-`tests/golden/reference/examples/<deck>-<n>.png`, exactly. The pictures come
+`tests/golden/reference/examples/<deck>-<n>.png`, exactly. The decks about
+text, maths and plot styles are compared at full size as well (`examples/full/`),
+because at 480 pixels across a letter is too small to hold a fault. The pictures come
 from the deck's own executable through its own command line, so there is no
 second path that could agree with itself. A deck that names a compressed film is
 held to a channel tolerance instead, because the operating system decodes it and

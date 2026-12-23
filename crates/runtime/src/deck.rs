@@ -535,8 +535,16 @@ impl Compiled {
                 }
             }
             for loaded in loader.wait() {
+                let id = loaded.id;
                 if let Err(e) = textures.absorb(loaded) {
-                    diagnostics.warning(Span::DETACHED, e.to_string());
+                    let what = assets
+                        .resources
+                        .get(id)
+                        .map_or_else(|| "an image".into(), |e| e.path.display().to_string());
+                    diagnostics.warning(
+                        Span::DETACHED,
+                        format!("image '{what}' could not be loaded: {e}"),
+                    );
                 }
             }
             for (id, path) in later {

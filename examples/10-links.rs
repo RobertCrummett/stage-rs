@@ -40,7 +40,8 @@ fn main() -> ExitCode {
             place(Top + Left).at(inches(1.0), inches(3.0)).body(
                 text("A figure can be a link too:").size(pt(26.0)).fill(DIM)
                     + linebreak()
-                    + link(DOI, image("tiger.svg").width(inches(2.4))),
+                    + link(DOI, // Black artwork, so on a light panel; see 08-figures.
+                    boxed().fill(hex("#E8E4DA")).radius(inches(0.12)).inset(inches(0.15)).body(image("tiger.svg").width(inches(2.1)))),
             ),
             // A tag names an object. Nothing about the camera is written here:
             // the framing is derived from wherever the object ends up.

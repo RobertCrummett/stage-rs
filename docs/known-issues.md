@@ -9,8 +9,6 @@ decided on purpose is in `docs/design/` instead.
   to the size limit takes seconds and gigabytes, and on the GPU a stroke is
   made whole even where it runs off the screen. Open decks and figures you
   trust.
-- **A PDF holds its figures at full resolution**, so a deck of photographs makes
-  a large handout.
 - **`package` does not follow a script's imports.** It copies the program a deck
   names and says that the rest is yours to copy.
 
