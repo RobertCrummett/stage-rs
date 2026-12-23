@@ -1,0 +1,41 @@
+[package]
+name = "stage"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage"
+
+[dependencies]
+stage-core     = { path = "../core" }
+stage-scene    = { path = "../scene" }
+stage-doc      = { path = "../doc" }
+stage-deck     = { path = "../deck" }
+stage-export-pdf = { path = "../export-pdf" }
+stage-image    = { path = "../image" }
+stage-platform = { path = "../platform" }
+stage-render   = { path = "../render" }
+stage-runtime  = { path = "../runtime" }
+stage-testkit  = { path = "../testkit" }
+stage-text     = { path = "../text" }
+
+[dev-dependencies]
+# The demonstration deck, so the PDF check can export the same deck the golden
+# harness renders. A dev-dependency cycle (this crate <- deck-demo <- this
+# crate) is allowed by Cargo and is the honest shape: the deck really is written
+# against this crate.
+deck-demo    = { path = "../../examples/demo" }
+# And the largest real deck, for measuring how long one takes to open.
+deck-stress = { path = "../../examples/stress" }
+# And the one that names nothing at all across forty-four slides, which is an
+# ordinary way to write a talk and is the case the developer overlay was worst
+# at: with no tags, every part of it is the per-placement path.
+stage-render = { path = "../render" }
+stage-image  = { path = "../image" }
+stage-runtime = { path = "../runtime" }
+
+[lints]
+workspace = true

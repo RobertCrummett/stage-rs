@@ -1,0 +1,33 @@
+[package]
+name = "stage-platform"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_platform"
+
+# Deliberately empty, and it stays that way. This crate is the bottom of the
+# workspace: it owns every OS call in the project (ADR-0011), and everything
+# above it depends on it.
+#
+# It briefly depended on `stage-live`, to implement that crate's `Supervisor`
+# trait with a Job Object. Reversed: `stage-render-d3d11` was compiling the
+# live-data crate to draw a triangle, and — the deciding reason — ADR-0011 puts
+# process spawning and pipes *here*, so the moment §23's named pipes or shared
+# memory arrive, `stage-live` needs this crate and the arrow becomes a cycle.
+# `Group` is now a plain type with two inherent methods, and
+# `stage_runtime::supervise` joins it to the trait in a dozen lines.
+[dependencies]
+
+[lints]
+workspace = true
+
+# A Mac allows a window only on the main thread, and the test harness runs
+# each test on one of its own: this target is a program of its own instead.
+# Elsewhere it is an empty one.
+[[test]]
+name = "cocoa"
+harness = false

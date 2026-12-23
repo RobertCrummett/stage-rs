@@ -1,0 +1,20 @@
+# Live data from an external program (AGENTS.md §23, §24, §52, §53).
+#
+# Deliberately depends on nothing but `std`: the protocol is bytes, and the
+# process host is `std::process`. Neither needs to know what a scene is.
+
+[package]
+name = "stage-live"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_live"
+
+[dependencies]
+
+[lints]
+workspace = true

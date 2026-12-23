@@ -1,0 +1,29 @@
+[package]
+name = "stage-render-d3d11"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_render_d3d11"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-render = { path = "../render" }
+stage-platform = { path = "../platform" }
+stage-scene = { path = "../scene" }
+
+[dev-dependencies]
+stage-testkit = { path = "../testkit" }
+# Decks, so `coverage.rs` can say how much of a real slide this backend can
+# draw. Dev-only: nothing in the engine depends on a deck.
+stage = { path = "../stage" }
+stage-runtime = { path = "../runtime" }
+deck-stress = { path = "../../examples/stress" }
+deck-demo = { path = "../../examples/demo" }
+stage-image = { path = "../image" }
+
+[lints]
+workspace = true

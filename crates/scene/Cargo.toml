@@ -1,0 +1,20 @@
+[package]
+name = "stage-scene"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_scene"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-text = { path = "../text" }
+stage-image = { path = "../image" }
+stage-svg = { path = "../svg" }
+stage-math = { path = "../math" }
+
+[lints]
+workspace = true

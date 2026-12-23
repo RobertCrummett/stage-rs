@@ -1,0 +1,21 @@
+# Video (AGENTS.md §26, §55).
+#
+# Owns what a frame is and when it should be shown; owns no codec. ADR-0009
+# explains why that line is where it is.
+
+[package]
+name = "stage-video"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_video"
+
+[dependencies]
+stage-image = { path = "../image" }
+
+[lints]
+workspace = true

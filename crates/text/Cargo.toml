@@ -1,0 +1,23 @@
+[package]
+name = "stage-text"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_text"
+
+[dependencies]
+stage-core = { path = "../core" }
+
+[dev-dependencies]
+# Only for `stage_testkit::skip`. This crate's tests stand down more than any
+# other's — they are the ones that need a *system* font, which is a real reason
+# (§37) — so they are the ones that most need those stand-downs to be visible
+# and countable rather than indistinguishable from passes.
+stage-testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

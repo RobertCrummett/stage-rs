@@ -1,0 +1,11 @@
+# Build settings that are facts about the systems this runs on, not choices.
+
+[env]
+# The oldest macOS an Intel build of the engine targets. Rust's own default
+# for an Intel Mac is 10.12, and for a target that old the SDK links Core
+# Media through a Swift library that was not yet part of macOS -- by an rpath
+# nothing sets -- so the executable, and every test binary, stopped at launch
+# with "Library not loaded: @rpath/libswiftCoreMedia.dylib". From 10.15 it is
+# the system's. Apple silicon starts at 11.0, which Rust keeps whatever this
+# says, and Windows does not read it. A value already in the environment wins.
+MACOSX_DEPLOYMENT_TARGET = { value = "10.15", force = false }

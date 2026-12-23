@@ -1,0 +1,29 @@
+[package]
+name = "stage-layout"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_layout"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-doc = { path = "../doc" }
+stage-scene = { path = "../scene" }
+stage-text = { path = "../text" }
+stage-math = { path = "../math" }
+stage-svg = { path = "../svg" }
+
+[dev-dependencies]
+stage-deck = { path = "../deck" }
+stage-image  = { path = "../image" }
+stage-render = { path = "../render" }
+# So a test that stands down for a missing system font prints the one
+# recognisable line every skip in this workspace prints, and can be counted.
+stage-testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

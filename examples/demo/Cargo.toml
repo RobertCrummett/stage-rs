@@ -1,0 +1,29 @@
+# The demonstration deck, written in the runtime's own authoring API.
+#
+# A deck is a Rust crate (AGENTS.md §15b). This one is both a library and a
+# binary: the library so the regression test can compile the same deck the
+# presenter sees, the binary so `cargo run -p deck-demo` shows it.
+
+[package]
+name = "deck-demo"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+publish = false
+
+[lib]
+name = "deck_demo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"
+
+[dependencies]
+stage = { path = "../../crates/stage" }
+stage-runtime = { path = "../../crates/runtime" }
+
+[lints]
+workspace = true

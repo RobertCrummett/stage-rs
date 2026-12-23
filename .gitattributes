@@ -1,0 +1,19 @@
+# Line endings are LF in the repository, on every platform.
+#
+# Without this the repository has both, because different tools disagree:
+# `cargo fmt` writes what a file already had, and an editor or a script may
+# write what the platform prefers. The result is that a two-line change shows
+# up as a whole-file rewrite, which hides the change and makes review useless.
+# Checked out on Windows the files are still LF, which every tool here reads.
+* text=auto eol=lf
+
+# Binary, and must not be touched.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.svg text eol=lf
+*.pdf binary
+*.otf binary
+*.ttf binary
+*.ttc binary
+*.mp4 binary

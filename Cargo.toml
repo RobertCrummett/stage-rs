@@ -1,0 +1,88 @@
+# Live Scientific Presentation Runtime.
+#
+# See AGENTS.md for the project charter and docs/design/ for architecture
+# decision records.
+
+[workspace]
+resolver = "3"
+# `crates/*` is the engine; `examples/*` are decks written with it, which are
+# ordinary crates because a deck is a Rust program (AGENTS.md §15b). They are
+# workspace members so that a change to the engine that breaks a deck breaks
+# the build, rather than being discovered the next time somebody gives a talk.
+members  = ["crates/*", "examples/demo", "examples/stress"]
+
+[workspace.package]
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.96"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/RobertCrummett/stage-rs"
+
+# ---------------------------------------------------------------------------
+# AGENTS.md §1 - Own the Core.
+#
+# This table is INTENTIONALLY EMPTY and must stay that way.
+#
+# Adding an entry here requires an ADR in docs/design/ answering the four
+# questions in AGENTS.md §1:
+#   1. exactly what it provides,
+#   2. why implementing it internally is inappropriate,
+#   3. whether it creates architectural lock-in,
+#   4. what would be required to remove it later.
+#
+# Operating-system APIs reached through hand-written `unsafe extern "system"`
+# declarations are NOT dependencies and do not belong here. See
+# docs/design/adr-0001-zero-dependencies.md.
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs           = "warn"
+unreachable_pub        = "warn"
+
+[workspace.lints.clippy]
+all           = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+debug = 1
+
+[profile.dev]
+opt-level = 1
+
+# The engine, built for someone who is *changing* it (§68).
+#
+# Identical to release in everything that reaches the frame -- it inherits the
+# optimisation level and the debug info -- and incremental, which is the whole
+# of the difference. A one-line change to `stage-core` and a rebuild of the
+# engine a deck links against:
+#
+#     cargo build --release      5.60 s
+#     cargo build --profile quick   2.90 s
+#
+# Best of three, interleaved, with a real edit rather than a `touch`. What it
+# costs at runtime was measured rather than assumed: the frame benchmarks come
+# out inside their own noise either way (text 14.1 ms against 14.5, four
+# hundred boxes 12.2 against 12.3), which is expected, since incremental
+# compilation changes how the work is divided into codegen units and not what
+# any of it optimises to.
+#
+# # Why this is not simply `incremental = true` on release
+#
+# Because `release` is bit-reproducible and this is not, which was checked
+# rather than argued: two clean release builds of `libstage` hash the same, and
+# a build reached incrementally hashes differently. §2 asks for reproducible
+# builds, and the artefact that gets copied to a conference laptop (§28) is the
+# one that should have that property. So the fast profile is a second one, and
+# `scripts/build-deck.sh` still uses `release`.
+#
+# To use it, build the tool with it and run that copy -- `stage build` finds the
+# engine beside its own executable (docs/architecture/cli.md), so nothing else
+# has to be told:
+#
+#     cargo build --profile quick -p stage -p stage-cli
+#     target/quick/stage watch talk.rs
+[profile.quick]
+inherits    = "release"
+incremental = true

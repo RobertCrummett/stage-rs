@@ -1,0 +1,24 @@
+/target/
+tags
+*.pdb
+
+# What a failing comparison rendered, and its diff, are written by the test
+# harness (see docs/architecture/testing.md). Only reviewed golden references
+# are committed, under tests/golden/reference/.
+/tests/golden/actual/
+/tests/golden/diff/
+
+# Python bytecode: the asset generator, the live client, the scripts
+__pycache__/
+
+# Every deck's `pdf` writes this by default, and a deck of figures is large.
+slides.pdf
+
+# A single-file deck compiles to an executable beside its source, which is
+# where `deck_root!()` looks for its assets (§28). The source is committed and
+# the executable is not.
+/examples/*.exe
+/examples/hello
+
+# A render `overlay_look.rs` writes into the working directory; never meant to be committed.
+/overlay.png

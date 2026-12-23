@@ -1,0 +1,34 @@
+# A deck built to be heavy.
+#
+# The engine's benchmarks and its GPU agreement tests need a *realistic* slide:
+# a page with a large figure on it, several hundred words, an equation, a plot
+# and a dozen named objects, forty times over. Two real talks used to supply
+# that, and they were somebody's unpublished work. This supplies it instead,
+# from public-domain assets and a loop.
+#
+# Being generated is an improvement rather than a compromise: the workload is
+# stated in one place, it is the same on every machine, and it can be made
+# bigger on purpose rather than by writing more slides.
+
+[package]
+name = "deck-stress"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+publish = false
+
+[lib]
+name = "deck_stress"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stress"
+path = "src/main.rs"
+
+[dependencies]
+stage = { path = "../../crates/stage" }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "stage-math"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_math"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-text = { path = "../text" }
+
+[dev-dependencies]
+# Only for `stage_testkit::required`. The maths font is committed here
+# (ADR-0006), so a test that cannot find it has found a broken checkout rather
+# than a machine without it -- and the whole of `tests/layout.rs` stands or
+# falls on that distinction being made loudly.
+stage-testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

@@ -1,0 +1,45 @@
+[package]
+name = "stage-runtime"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_runtime"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-scene = { path = "../scene" }
+stage-render = { path = "../render" }
+stage-doc = { path = "../doc" }
+stage-layout = { path = "../layout" }
+stage-live = { path = "../live" }
+stage-text = { path = "../text" }
+stage-platform = { path = "../platform" }
+stage-image = { path = "../image" }
+stage-svg = { path = "../svg" }
+stage-video = { path = "../video" }
+
+# The GPU backend, adapted to `renderer::Renderer` here rather than there: a
+# backend crate must not know about frame loops (ADR-0011, ADR-0015). Windows'
+# alone: elsewhere a presentation draws with the software renderer.
+[target.'cfg(windows)'.dependencies]
+stage-render-d3d11 = { path = "../render-d3d11" }
+
+[dev-dependencies]
+stage-deck = { path = "../deck" }
+stage-image = { path = "../image" }
+stage-testkit = { path = "../testkit" }
+deck-demo     = { path = "../../examples/demo" }
+
+[lints]
+workspace = true
+
+# A Mac allows a window only on the main thread, which the test harness does
+# not run tests on: this one is a program of its own, and elsewhere an empty
+# one.
+[[test]]
+name = "presenting_on_a_mac"
+harness = false

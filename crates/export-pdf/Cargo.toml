@@ -1,0 +1,18 @@
+[package]
+name = "stage-export-pdf"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+
+[lib]
+name = "stage_export_pdf"
+
+[dependencies]
+stage-core = { path = "../core" }
+stage-scene = { path = "../scene" }
+stage-image = { path = "../image" }
+
+[lints]
+workspace = true

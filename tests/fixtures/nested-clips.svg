@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A fixture, not a figure. It exists so the clip-path tests have something with
+  clips *in* it: five nested `clipPath` elements, each referenced by `url(#id)`
+  from the group inside the last, with a full-bleed rectangle at the bottom so
+  that removing the clips visibly increases the ink.
+
+  It used to be a figure borrowed from one of the reference decks. That deck is
+  gone, and borrowing was the wrong arrangement anyway: a test that asserts a
+  specific SVG feature should own a file that has it, rather than skipping
+  quietly when somebody else's artwork moves.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <clipPath id="outer"><rect x="10" y="10" width="180" height="180"/></clipPath>
+    <clipPath id="ring"><circle cx="100" cy="100" r="86"/></clipPath>
+    <clipPath id="band"><rect x="0" y="40" width="200" height="120"/></clipPath>
+    <clipPath id="wedge"><polygon points="20,20 190,60 160,185 30,150"/></clipPath>
+    <clipPath id="notch"><path d="M40 40 H160 V160 H40 Z M70 70 H130 V130 H70 Z" clip-rule="evenodd"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#outer)">
+    <g clip-path="url(#ring)">
+      <g clip-path="url(#band)">
+        <g clip-path="url(#wedge)">
+          <g clip-path="url(#notch)">
+            <rect x="-50" y="-50" width="300" height="300" fill="#7FB2F0"/>
+            <path d="M0 0 L200 200 M200 0 L0 200" stroke="#F0906D" stroke-width="14" fill="none"/>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
