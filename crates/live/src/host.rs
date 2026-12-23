@@ -39,16 +39,17 @@
 //! running and the affected objects showing their last known values. What the
 //! presenter gets is a diagnostic, and — if asked for — a restart with backoff.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::protocol::{self, Decoder, Message};
+use crate::protocol::{self, Decoder, Error, Message};
 
 /// Something that owns a child's whole process tree.
 ///
@@ -106,23 +107,20 @@ const MAX_STDERR_LINE: usize = 64 * 1024;
 
 /// How long a killed process gets to disappear before it is given up on.
 ///
-/// See [`Child::shutdown`]: a process the kernel cannot reap would otherwise
-/// hold the caller for ever.
-const REAP_WITHIN: Duration = Duration::from_secs(2);
+/// See [`Child::shutdown_all`]: a process the kernel cannot reap would otherwise
+/// hold the caller for ever. An ended process is gone in a few milliseconds, so
+/// this is only ever waited out on one that is not going to go -- and what is
+/// waiting is a deck somebody has closed. It was two seconds.
+const REAP_WITHIN: Duration = Duration::from_millis(500);
 
-/// How much a reader thread may have read but not yet handed over.
+/// How many reads' worth of messages may be waiting to be taken.
+const INBOUND_BATCHES: usize = 64;
+
+/// How many bytes of them, which is the bound that matters: see [`Held`].
 ///
-/// Sixty-four chunks of at most 64 KiB: four megabytes in flight, and then the
-/// reader blocks on the channel, stops reading the pipe, and the kernel makes
-/// the *child* wait. That is the point of the number rather than a side effect
-/// of it. An unbounded channel obliges this process to buffer whatever a child
-/// can produce, and a child in a loop with no sleep in it can produce faster
-/// than anything downstream consumes — the observed case wrote 12.8 million
-/// updates between two frames, which this process dutifully kept.
-///
-/// Backpressure is the only mechanism that ends that, and it is the mechanism
-/// a pipe already has: stop reading and the writer stops writing.
-const INBOUND_CHUNKS: usize = 64;
+/// What the channel of raw chunks this replaced could hold. One message larger
+/// than all of it is let through by itself.
+const MOST_HELD: usize = 4 << 20;
 
 /// How many lines of stderr may be waiting.
 ///
@@ -370,6 +368,143 @@ fn weight(message: &Message) -> usize {
     }
 }
 
+/// One thing a child sent, decoded, or why it could not be.
+type Arrival = Result<Message, Error>;
+
+/// Everything one read of the pipe completed.
+struct Batch {
+    arrivals: Vec<Arrival>,
+    /// What they cost to hold, given back to [`Held`] when they are taken.
+    weight: usize,
+}
+
+/// How much a reader thread has decoded that nobody has taken.
+///
+/// The channel bounds how many *batches* wait, and a batch may be one picture
+/// of 64 MiB, so counting them bounds nothing that matters. This counts bytes.
+#[derive(Default)]
+struct Held {
+    state: Mutex<HeldState>,
+    freed: Condvar,
+    /// The reader has bytes it has not finished handing over. An exited child
+    /// is not finished with while this is set: see [`Child::poll`].
+    working: AtomicBool,
+}
+
+#[derive(Default)]
+struct HeldState {
+    bytes: usize,
+    /// Nobody will take anything again, so the reader is to stop.
+    closed: bool,
+}
+
+impl Held {
+    /// Waits for room and takes it, or answers `false` once nobody is reading.
+    ///
+    /// Something larger than the whole allowance is let through alone, when
+    /// nothing else is held: refusing it would be a reader waiting for ever.
+    /// Waiting here stops the thread reading, which fills the pipe, which
+    /// stops the child -- the pipe's own backpressure, let through.
+    fn take(&self, weight: usize) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.closed && state.bytes > 0 && state.bytes + weight > MOST_HELD {
+            state = self.freed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.bytes += weight;
+        !state.closed
+    }
+
+    fn give_back(&self, weight: usize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.bytes = state.bytes.saturating_sub(weight);
+        self.freed.notify_all();
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.freed.notify_all();
+    }
+}
+
+/// The frame loop's end of what a child sends.
+///
+/// Dropping it lets the reader go, whether it is waiting for room in the
+/// channel or for room in [`Held`].
+struct Inbox {
+    batches: Receiver<Batch>,
+    /// What is left of the batch being worked through: a poll may stop at its
+    /// bound part way.
+    ready: VecDeque<Arrival>,
+    held: Arc<Held>,
+}
+
+impl Inbox {
+    /// The next thing the child sent. Never blocks.
+    ///
+    /// The error says whether the pipe behind it has closed as well.
+    fn next(&mut self) -> Result<Arrival, TryRecvError> {
+        loop {
+            if let Some(arrival) = self.ready.pop_front() {
+                return Ok(arrival);
+            }
+            let batch = self.batches.try_recv()?;
+            self.held.give_back(batch.weight);
+            self.ready.extend(batch.arrivals);
+        }
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        self.held.close();
+    }
+}
+
+/// Reads a child's stdout, decodes it, and hands over what it completes.
+///
+/// **Decoded here rather than by whoever polls.** A picture of 4096 pixels
+/// square is 64 MiB, and putting its frame together and copying the pixels out
+/// of it held the frame loop for up to 70 ms -- four frames, every time a
+/// solver sent one. What a poll does now is move a pointer.
+fn read_messages(mut stdout: impl Read, batches: &SyncSender<Batch>, held: &Held) {
+    let mut decoder = Decoder::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        held.working.store(true, Ordering::SeqCst);
+        // Taken rather than fed, so the room a large picture needed is given up
+        // with it.
+        decoder.take(buffer[..read].to_vec());
+        let mut arrivals = Vec::new();
+        let mut weight = 0usize;
+        while let Some(arrival) = decoder.next_message() {
+            // With what holding it costs beside its payload, or a chunk of
+            // empty frames would weigh nothing.
+            weight += size_of::<Arrival>() + arrival.as_ref().map_or(0, self::weight);
+            arrivals.push(arrival);
+        }
+        if !arrivals.is_empty() {
+            // Blocking, deliberately, in both. Dropping what does not fit would
+            // lose something the child said; waiting stops the child instead.
+            if !held.take(weight) || batches.send(Batch { arrivals, weight }).is_err() {
+                return;
+            }
+        }
+        held.working.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Asks a question until the answer is yes or the time is up.
+fn until(within: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + within;
+    while !done() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A running external program.
 pub struct Child {
     program: Program,
@@ -432,9 +567,8 @@ struct Running {
     /// returns, and the handle goes with it — so a client blocked on a read
     /// still sees end-of-file at shutdown.
     outbound: Option<SyncSender<Vec<u8>>>,
-    messages: Receiver<Vec<u8>>,
+    messages: Inbox,
     errors: Receiver<String>,
-    decoder: Decoder,
     /// The two readers and the writer.
     threads: Vec<JoinHandle<()>>,
     /// The exit code, and when the exit was first seen, once it has been.
@@ -623,12 +757,8 @@ impl Child {
         // and gone to sleep is still running, and declaring it dead would
         // restart it for no reason. Only `try_wait` decides that.
         //
-        // Decoding is interleaved with reading rather than done after it. The
-        // two used to be separate loops, which meant a burst arrived into the
-        // decoder's buffer *whole* before a single message came out of it —
-        // so the buffer, which has no bound of its own, held whatever the
-        // channel had. Taking one chunk only when the decoder has run dry keeps
-        // it to one chunk plus a partial frame.
+        // The messages were put together on the reader's own thread
+        // (`read_messages`), so taking one costs the same whatever is in it.
         let mut arrived = 0u64;
         let mut taken = 0usize;
         let mut bytes = 0usize;
@@ -642,16 +772,21 @@ impl Child {
         // it has closed as well.
         let mut dry: Option<bool> = None;
         while taken < MOST_PER_POLL && bytes < MOST_BYTES_PER_POLL {
-            let Some(result) = running.decoder.next_message() else {
-                // Dry. One chunk, then round again.
-                match running.messages.try_recv() {
-                    Ok(chunk) => running.decoder.take(chunk),
-                    Err(error) => {
-                        dry = Some(error == TryRecvError::Disconnected);
-                        break;
-                    }
+            // Asked *before* looking: a reader that finishes a batch between
+            // the two has then left it where the look finds it.
+            let working = running.messages.held.working.load(Ordering::SeqCst);
+            let result = match running.messages.next() {
+                Ok(arrival) => arrival,
+                Err(TryRecvError::Disconnected) => {
+                    dry = Some(true);
+                    break;
                 }
-                continue;
+                Err(TryRecvError::Empty) => {
+                    // Nothing yet. If the reader is in the middle of something,
+                    // there is more to come, and that is not dry.
+                    dry = (!working).then_some(false);
+                    break;
+                }
             };
             taken += 1;
             let report = match result {
@@ -743,11 +878,39 @@ impl Child {
     /// Graceful first — a `Shutdown` message and a moment to act on it — then
     /// forceful. A solver holding a file open should get the chance to close it.
     pub fn shutdown(&mut self, grace: Duration) {
-        if self.running.is_none() {
-            return;
-        }
-        self.send(&Message::Shutdown);
+        Self::shutdown_all(std::slice::from_mut(self), grace);
+    }
 
+    /// Stops several children as [`Child::shutdown`] stops one, in the time it
+    /// takes to stop the slowest rather than in the sum of all of them.
+    ///
+    /// Every one is asked before any is waited for, `grace` runs once for all
+    /// of them, and so does the wait for what had to be ended by force.
+    pub fn shutdown_all(children: &mut [Self], grace: Duration) {
+        for child in children.iter_mut() {
+            child.ask_to_stop();
+        }
+        until(grace, || children.iter_mut().all(Self::has_gone));
+
+        for child in children.iter_mut() {
+            child.end();
+        }
+        // Bounded. On Windows `kill` returns once termination is *signalled*,
+        // and a process with a thread stuck in kernel mode is never reaped --
+        // so an unbounded `wait` here would hang the presentation's own exit
+        // on a solver the machine cannot end. A process that has not gone
+        // after this long is left to the operating system, which is all
+        // anybody could do with it anyway.
+        until(REAP_WITHIN, || children.iter_mut().all(Self::has_gone));
+
+        for child in children {
+            child.let_go();
+        }
+    }
+
+    /// The asking half of a shutdown: a message, and the end of its input.
+    fn ask_to_stop(&mut self) {
+        self.send(&Message::Shutdown);
         // Closing stdin is the other half of asking: a client blocked on a read
         // sees end-of-file, which is the idiom in every language §23 names.
         //
@@ -758,70 +921,62 @@ impl Child {
         if let Some(running) = &mut self.running {
             running.outbound = None;
         }
+    }
 
-        let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            let Some(running) = &mut self.running else { break };
-            match running.process.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
-                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        }
+    /// Whether the process is over, or was never there.
+    fn has_gone(&mut self) -> bool {
+        self.running.as_mut().is_none_or(|running| !matches!(running.process.try_wait(), Ok(None)))
+    }
 
-        // The tree first, then the process.
-        //
-        // `kill` is `TerminateProcess` on Windows, which has no notion of a
-        // process tree: anything the child started outlives it. That is not a
-        // corner case — `py.exe` is a launcher that runs a *second* process,
-        // the real interpreter, so a deck that spawns `py solver.py` and is
-        // closed mid-solve would leave the interpreter running until it
-        // finished on its own. A solver spawned through a shell, a batch file
-        // or `mpiexec` is the same shape. A [`Supervisor`] is what makes the
-        // whole tree go; `kill` afterwards is for the unsupervised case and
-        // costs nothing when the process is already gone.
+    /// The forceful half: ends the process and everything it started.
+    ///
+    /// The tree first, then the process.
+    ///
+    /// `kill` is `TerminateProcess` on Windows, which has no notion of a
+    /// process tree: anything the child started outlives it. That is not a
+    /// corner case — `py.exe` is a launcher that runs a *second* process, the
+    /// real interpreter, so a deck that spawns `py solver.py` and is closed
+    /// mid-solve would leave the interpreter running until it finished on its
+    /// own. A solver spawned through a shell, a batch file or `mpiexec` is the
+    /// same shape. A [`Supervisor`] is what makes the whole tree go; `kill`
+    /// afterwards is for the unsupervised case and costs nothing when the
+    /// process is already gone.
+    fn end(&mut self) {
+        let Some(running) = &mut self.running else { return };
         if let Some(supervisor) = &self.supervisor {
             supervisor.terminate();
         }
-        if let Some(mut running) = self.running.take() {
-            let _ = running.process.kill();
-            // Bounded. On Windows `kill` returns once termination is
-            // *signalled*, and a process with a thread stuck in kernel mode is
-            // never reaped -- so an unbounded `wait` here would hang the
-            // presentation's own exit on a solver the machine cannot end. A
-            // process that has not gone after this long is left to the
-            // operating system, which is all anybody could do with it anyway.
-            let deadline = Instant::now() + REAP_WITHIN;
-            let mut reaped = false;
-            while Instant::now() < deadline {
-                match running.process.try_wait() {
-                    Ok(Some(_)) | Err(_) => {
-                        reaped = true;
-                        break;
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                }
-            }
-            if !reaped {
-                // Handed to somebody whose time is not the presentation's.
-                //
-                // Dropping a `std::process::Child` does not wait for it, which
-                // on Unix leaves a zombie in the process table for as long as
-                // this process lives — a talk that spawns and stops a solver
-                // per slide accumulates them, and nothing ever collects them
-                // because the only handle was just dropped. A detached thread
-                // blocked in `wait` is the price, and on the platform where
-                // that wait may never return (a thread wedged in a driver) it
-                // is a stack rather than the frame loop.
-                let mut process = running.process;
-                self.stranded.push(std::thread::spawn(move || {
-                    let _ = process.wait();
-                }));
-            }
-            // Never joined. See `finish`.
-            let _ = self.strand(running.threads);
+        let _ = running.process.kill();
+    }
+
+    /// Lets go of a process that has been ended, whether or not it has gone.
+    fn let_go(&mut self) {
+        // One that died and is waiting out its backoff is stopped by not being
+        // started again; one that had finished keeps the status it finished with.
+        if self.waiting.take().is_some() {
+            self.status = Status::Stopped { reason: "asked to stop".into() };
         }
+        let gone = self.has_gone();
+        let Some(running) = self.running.take() else { return };
+        if !gone {
+            // Handed to somebody whose time is not the presentation's.
+            //
+            // Dropping a `std::process::Child` does not wait for it, which on
+            // Unix leaves a zombie in the process table for as long as this
+            // process lives — a talk that spawns and stops a solver per slide
+            // accumulates them, and nothing ever collects them because the only
+            // handle was just dropped. A detached thread blocked in `wait` is
+            // the price, and on the platform where that wait may never return
+            // (a thread wedged in a driver) it is a stack rather than the frame
+            // loop.
+            let mut process = running.process;
+            self.stranded.push(std::thread::spawn(move || {
+                let _ = process.wait();
+            }));
+        }
+        // Never joined. See `finish`.
+        let _ = self.strand(running.threads);
         // Asked for, so no restart.
-        self.waiting = None;
         self.status = Status::Stopped { reason: "asked to stop".into() };
     }
 
@@ -917,28 +1072,11 @@ impl Child {
 
         // Bounded, so that a child which outruns the presentation is made to
         // wait by the kernel rather than buffered here without limit.
-        let (message_tx, messages) = sync_channel::<Vec<u8>>(INBOUND_CHUNKS);
-        if let Some(mut stdout) = process.stdout.take() {
-            threads.push(std::thread::spawn(move || {
-                let mut buffer = [0u8; 64 * 1024];
-                loop {
-                    match stdout.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            // A blocking send, deliberately. `try_send` here
-                            // would throw the bytes away on a full queue and
-                            // desynchronise the stream — half a frame lost is
-                            // every frame after it lost — whereas waiting stops
-                            // this thread reading, fills the pipe, and stops the
-                            // child. Backpressure is the pipe's own mechanism
-                            // and this is how it is let through.
-                            if message_tx.send(buffer[..n].to_vec()).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }));
+        let (message_tx, batches) = sync_channel::<Batch>(INBOUND_BATCHES);
+        let held = Arc::new(Held::default());
+        let messages = Inbox { batches, ready: VecDeque::new(), held: Arc::clone(&held) };
+        if let Some(stdout) = process.stdout.take() {
+            threads.push(std::thread::spawn(move || read_messages(stdout, &message_tx, &held)));
         }
 
         let (error_tx, errors) = sync_channel::<String>(INBOUND_LINES);
@@ -976,15 +1114,7 @@ impl Child {
             }));
         }
 
-        self.running = Some(Running {
-            process,
-            outbound,
-            messages,
-            errors,
-            decoder: Decoder::new(),
-            threads,
-            exited: None,
-        });
+        self.running = Some(Running { process, outbound, messages, errors, threads, exited: None });
         self.status = Status::Running;
 
         // A replacement is a new process and knows nothing of what the last one
@@ -1084,5 +1214,83 @@ impl Drop for Child {
         if self.running.is_some() {
             self.shutdown(Duration::from_millis(100));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{Value, encode};
+
+    fn picture(side: u32, shade: u8) -> Vec<u8> {
+        let rgba = vec![shade; (side * side * 4) as usize];
+        encode(&Message::Update {
+            target: "model".into(),
+            value: Value::Image { width: side, height: side, rgba },
+        })
+    }
+
+    fn reading(bytes: Vec<u8>) -> (Inbox, JoinHandle<()>) {
+        let (tx, batches) = sync_channel(INBOUND_BATCHES);
+        let held = Arc::new(Held::default());
+        let inbox = Inbox { batches, ready: VecDeque::new(), held: Arc::clone(&held) };
+        let reader =
+            std::thread::spawn(move || read_messages(std::io::Cursor::new(bytes), &tx, &held));
+        (inbox, reader)
+    }
+
+    fn shades(inbox: &mut Inbox) -> Vec<u8> {
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match inbox.next() {
+                Ok(Ok(Message::Update { value: Value::Image { rgba, .. }, .. })) => {
+                    out.push(rgba[0]);
+                }
+                Ok(other) => panic!("{other:?}"),
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(1)),
+                Err(TryRecvError::Disconnected) => return out,
+            }
+        }
+        panic!("the reader never finished; {} arrived", out.len());
+    }
+
+    #[test]
+    fn a_reader_holds_a_few_megabytes_however_much_is_sent() {
+        // Forty megabytes of pictures, and nobody taking any.
+        let bytes: Vec<u8> = (0..40).flat_map(|n| picture(512, n)).collect();
+        let (mut inbox, reader) = reading(bytes);
+        let mut most = 0;
+        for _ in 0..50 {
+            most = most.max(inbox.held.state.lock().expect("a lock").bytes);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(most > 0 && most <= MOST_HELD, "{most} bytes held");
+        assert!(!reader.is_finished(), "it is waiting for room");
+        // And all of it arrives, in order, once somebody does.
+        assert_eq!(shades(&mut inbox), (0..40).collect::<Vec<u8>>());
+        reader.join().expect("a clean end");
+    }
+
+    #[test]
+    fn one_picture_larger_than_the_whole_allowance_still_arrives() {
+        let bytes: Vec<u8> = (0..3).flat_map(|n| picture(1500, n)).collect();
+        assert!(bytes.len() / 3 > MOST_HELD);
+        let (mut inbox, reader) = reading(bytes);
+        assert_eq!(shades(&mut inbox), [0, 1, 2]);
+        reader.join().expect("a clean end");
+    }
+
+    #[test]
+    fn letting_go_of_the_inbox_lets_the_reader_go() {
+        let (inbox, reader) = reading((0..40).flat_map(|n| picture(512, n)).collect());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!reader.is_finished());
+        drop(inbox);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reader.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(reader.is_finished(), "a reader waiting for room nobody will make");
     }
 }

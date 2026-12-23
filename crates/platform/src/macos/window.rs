@@ -194,6 +194,9 @@ pub struct Window {
 #[derive(Debug)]
 pub struct GpuSurface {
     never: std::convert::Infallible,
+    /// Not `Send`, as the real one is not, so that code which moves one between
+    /// threads fails to build here as well.
+    _here: std::marker::PhantomData<*const ()>,
 }
 
 impl GpuSurface {

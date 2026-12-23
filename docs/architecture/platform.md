@@ -303,7 +303,16 @@ in a thread wedged inside the driver lives for ever. Destroying the child is a
 whose driver had jammed: windows could be made and unmade while no device
 could), and once it is gone the parent is a GDI surface again for the software
 renderer. `stage_runtime::guard` owns one and destroys it when it gives the
-driver up.
+driver up. It is not `Send`: Windows destroys a window only from the thread that
+made it, so the compiler keeps it there, and the GPU's thread is given only the
+handle.
+
+**Nothing in a message is trusted because of its name.** Any program on the
+desktop may send this window any message. `WM_DPICHANGED` carries the address of
+a rectangle, which is read with `ReadProcessMemory` rather than followed, so a
+bad one is ignored instead of ending the talk; the scale beside it is bounded
+before a cursor is painted at it. (`WM_NCCREATE`, the other message that carries
+an address, is believed once, while the window is being made.)
 
 **A restored `--window` rectangle is checked against the displays**
 (`on_a_display`) before it is used: a hundred pixels of the window must land on

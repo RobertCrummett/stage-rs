@@ -232,19 +232,24 @@ struct Windowed {
 ///
 /// The child is transparent to the mouse (`HTTRANSPARENT`), so every click and
 /// wheel reaches the presentation window as before, and it never takes focus.
+///
+/// # It stays on the thread that made it
+///
+/// Windows destroys a window only from the thread that created it, so one
+/// dropped anywhere else would be left on the screen, with nothing said. The
+/// handle inside makes the type not `Send`, and that is the rule kept by the
+/// compiler rather than by whoever reads this. What the GPU's thread is given
+/// is a handle, which the system checks on every use.
+///
+/// ```compile_fail,E0277
+/// fn crosses_threads<T: Send>() {}
+/// crosses_threads::<stage_platform::GpuSurface>();
+/// ```
 pub struct GpuSurface {
     hwnd: HWND,
     instance: HINSTANCE,
     class_name: Vec<u16>,
 }
-
-// SAFETY: a window handle is a process-wide token the system validates on every
-// call; the surface is only ever *used* from the thread that made it (resize
-// and destroy, both on the frame loop's thread), and what crosses to the GPU
-// thread is the integer handle, whose use on another thread the swapchain
-// contract permits. Marking the type `Send` lets the guard own it beside its
-// channels; nothing here is dereferenced.
-unsafe impl Send for GpuSurface {}
 
 impl GpuSurface {
     /// The handle a swapchain is created on.
@@ -1430,11 +1435,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: usize, lparam: i
             // The system supplies the rectangle the window should move to so
             // its physical size is preserved across the scale change. Ignoring
             // it leaves the window the wrong size on the new display.
-            let suggested = lparam as *const sys::RECT;
-            if !suggested.is_null() {
-                // SAFETY: for WM_DPICHANGED the system guarantees lParam points
-                // to a valid RECT.
-                let r = unsafe { *suggested };
+            if let Some(r) = rect_at(lparam)
+                && r.width() > 0
+                && r.height() > 0
+            {
                 // SAFETY: `hwnd` is valid and the flags are well-formed.
                 unsafe {
                     sys::SetWindowPos(
@@ -1448,14 +1452,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: usize, lparam: i
                     );
                 }
             }
+            // Bounded for the same reason: a cursor at the largest number that
+            // fits here would be gigabytes. Ten times is past any display.
+            let dpi = ((wparam & 0xFFFF) as u32).clamp(96, 960);
             // The deck's own crosshair, painted again at the new scale so it is
             // as crisp, and as large, as the pointer it replaces.
             if let Some(look) = state.own_crosshair.get() {
-                make_own_cursor(state, look, (wparam & 0xFFFF) as u32);
+                make_own_cursor(state, look, dpi);
             }
             // And the deck's own pointer, which is the one on the screen.
             if let Some(look) = state.own_pointer.get() {
-                make_own_pointer(state, look, (wparam & 0xFFFF) as u32);
+                make_own_pointer(state, look, dpi);
             }
         }
         _ => {}
@@ -1486,6 +1493,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: usize, lparam: i
 
     // SAFETY: forwarding a system message with its original parameters.
     unsafe { sys::DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// The rectangle a message says is at `address`, or `None` if nothing can be
+/// read there.
+///
+/// Read through the system and not by following the pointer. Windows itself
+/// sends a good one, but any program on the desktop may send this window the
+/// same message with any number in its place, and following that ends the talk.
+fn rect_at(address: isize) -> Option<sys::RECT> {
+    let mut rect = sys::RECT::default();
+    let mut read = 0usize;
+    // SAFETY: the system validates the source range and fails rather than
+    // faults when it is not readable; the destination is a local of exactly the
+    // size given.
+    let ok = unsafe {
+        sys::ReadProcessMemory(
+            sys::GetCurrentProcess(),
+            address as *const c_void,
+            (&raw mut rect).cast(),
+            size_of::<sys::RECT>(),
+            &mut read,
+        )
+    };
+    (ok != 0 && read == size_of::<sys::RECT>()).then_some(rect)
 }
 
 /// Whether a raw key came from a keyboard: from a device, with a scan code.

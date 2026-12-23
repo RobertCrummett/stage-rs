@@ -505,3 +505,48 @@ fn an_announcement_redraws_when_it_arrives_and_when_it_goes_and_not_between() {
     assert!(session.announcement().is_none(), "it went");
     assert_eq!(awake, 1, "the frame it leaves on is drawn, and only that one");
 }
+
+#[test]
+fn a_line_as_long_as_a_program_may_send_is_cut_to_fit() {
+    // 64 KiB in one note, which is what the protocol allows. Set whole it took
+    // longer than a frame and covered the slide it was reporting on.
+    let session = session();
+    let Some(short) = session.overlay_of(&["a note".to_string()]) else {
+        stage_testkit::skip("no font to set it in");
+        return;
+    };
+    let long = session.overlay_of(&["déjà vu ".repeat(64 * 1024 / 10)]).expect("a scene");
+    let height = |scene: &stage_scene::Scene| {
+        scene
+            .nodes()
+            .iter()
+            .map(|node| scene.world_bounds(node.id).height().to_pt())
+            .fold(0.0, f64::max)
+    };
+    assert!(height(&long) > height(&short));
+    assert!(height(&long) < Abs::inches(3.0).to_pt(), "{} pt tall", height(&long));
+}
+
+#[test]
+fn the_report_is_written_again_a_few_times_a_second_and_at_once_for_a_hand() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut refresh = debug::Refresh::default();
+    assert!(!refresh.is_owed(at(0)), "nothing has been drawn");
+    assert!(refresh.is_due("slide 1", at(0)));
+    assert!(!refresh.is_owed(at(1000)), "a talk standing still is not drawn for this");
+
+    // Sixty frames in a second are four reports.
+    let written = (1..=60).filter(|n| refresh.is_due("slide 1", at(n * 1000 / 60))).count();
+    assert!((3..=4).contains(&written), "written {written} times");
+
+    // What a hand did is there on the frame it happened.
+    assert!(refresh.is_due("slide 2", at(1001)));
+    // And the last frame before everything stops does not leave it behind.
+    assert!(!refresh.is_due("slide 2", at(1100)));
+    assert!(!refresh.is_owed(at(1200)));
+    assert!(refresh.is_owed(at(1251)));
+    assert!(refresh.is_due("slide 2", at(1251)));
+    assert!(!refresh.is_owed(at(5000)), "once is enough");
+}

@@ -839,6 +839,14 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub fn GetModuleHandleW(module_name: *const u16) -> HINSTANCE;
     pub safe fn GetLastError() -> u32;
+    pub safe fn GetCurrentProcess() -> HANDLE;
+    pub fn ReadProcessMemory(
+        process: HANDLE,
+        address: *const c_void,
+        buffer: *mut c_void,
+        size: usize,
+        read: *mut usize,
+    ) -> i32;
     pub fn QueryPerformanceCounter(count: *mut i64) -> i32;
     pub fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
     pub fn GlobalAlloc(flags: u32, bytes: usize) -> HGLOBAL;

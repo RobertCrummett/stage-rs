@@ -3117,7 +3117,7 @@ impl Session {
             }
             match report {
                 Report::Message(Message::Update { target, value }) => {
-                    match self.update_live(&target, &value) {
+                    match self.send_live(&target, value) {
                         Ok(did) => changed |= did,
                         Err(problem) => said.push((from, problem)),
                     }
@@ -3177,6 +3177,16 @@ impl Session {
         changed
     }
 
+    /// [`Session::update_live`] for what a program sent while a talk is going
+    /// on: a large picture is made ready on another thread and lands on a later
+    /// frame ([`Compiled::send_live`]).
+    fn send_live(&mut self, target: &str, value: stage_live::Value) -> Result<bool, String> {
+        let changed = self.deck.send_live(target, value);
+        self.settle_rebuilt();
+        self.settle_plots();
+        changed
+    }
+
     /// Writes the state showing onto every node a relayout has just rebuilt.
     ///
     /// Only this slide's. A node rebuilt on another slide is put right by
@@ -3230,11 +3240,10 @@ impl Session {
             .map_or_else(Vec::new, |ring| ring.iter().map(String::as_str).collect())
     }
 
-    /// Asks every external program to stop, and waits briefly.
+    /// Asks every external program to stop, and waits briefly: once for all
+    /// of them, not once each.
     pub fn detach(&mut self, grace: Duration) {
-        for program in &mut self.programs {
-            program.shutdown(grace);
-        }
+        Child::shutdown_all(&mut self.programs, grace);
         self.programs.clear();
         // In step with `programs`, always: `said_by` indexes one by the other.
         self.spoken.clear();
@@ -3354,6 +3363,11 @@ impl Session {
             {
                 self.examined = Some((loaded.id, source));
             }
+            // Cut from a file the figure stopped showing while this was under
+            // way.
+            if self.deck.is_given(loaded.id) {
+                continue;
+            }
             if self.deck.textures.absorb(loaded).is_ok() {
                 arrived = true;
             }
@@ -3399,7 +3413,10 @@ impl Session {
 
         // One at a time. A second decoder thread working on the figure behind
         // the one being looked at is work that will usually be thrown away.
-        let Some(request) = requests.first().copied() else { return arrived };
+        // And never one a program feeds: the file it would be cut from is the
+        // placeholder, and all there is of what it shows is already here.
+        let request = requests.iter().find(|request| !self.deck.is_given(request.resource));
+        let Some(request) = request.copied() else { return arrived };
         if !self.in_flight.is_empty() {
             return arrived;
         }
@@ -7459,13 +7476,13 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
     }
     let mut actions: Vec<Action> = Vec::new();
     let mut counter = stage_platform::FrameCounter::new();
-    // Laid out only when the words change, which is a few times a second
-    // rather than sixty: an overlay that re-laid itself every frame would
-    // be measuring its own cost.
     // One cache per overlay. Each is keyed on everything its picture depends
     // on, so a frame where nothing changed costs a comparison rather than a
     // layout pass (§68).
     let mut overlay: Cached<crate::debug::Lines> = Cached::default();
+    let mut reported = crate::debug::Lines::new();
+    let mut reporting = crate::debug::Refresh::default();
+    let mut help: Cached<crate::debug::Lines> = Cached::default();
     let mut outlines: Cached<Vec<crate::outline::Outlined>> = Cached::default();
     let mut ruler: Cached<Option<(Anchored, Anchored)>> = Cached::default();
     let mut ghost: Cached<Option<(stage_core::Rect, String)>> = Cached::default();
@@ -7752,6 +7769,12 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
             session.touch();
         }
 
+        // What the developer overlay last said is out of date, and nothing else
+        // is about to draw over it.
+        if session.debugging() && reporting.is_owed(std::time::Instant::now()) {
+            session.touch();
+        }
+
         if session.is_dirty() {
             let drawing = std::time::Instant::now();
             let frame = scene_render::Frame::new(&session.deck.textures);
@@ -7976,37 +7999,51 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
             }
             if session.helping() {
                 let lines = crate::debug::keys(input.bindings());
-                if let Some(scene) = session.overlay_of(&lines) {
-                    drawn.add(&surviving!(renderer.draw(&scene, onto, &frame)));
+                if let Some(scene) = help.get(lines, |lines| session.overlay_of(lines)) {
+                    drawn.add(&surviving!(renderer.draw(scene, onto, &frame)));
                 }
             }
             if session.debugging() {
-                // Held in a local because the overlay borrows it: the adapter's
-                // name is built on the way out of the backend rather than
-                // stored as a `&'static str`, since it comes from the driver.
-                let device = renderer.device();
-                let mut lines = crate::debug::report(
-                    &session,
-                    counter.fps(),
-                    counter.worst_frame_time(),
-                    crate::debug::Backend {
-                        name: renderer.name(),
-                        device: device.as_deref(),
-                        declined: drawn.declined,
-                        failed_bands: drawn.stats.failed_bands,
-                        uploaded: renderer.uploaded(),
-                    },
-                );
                 // The input log comes from `input` rather than the session,
                 // because a key is only a key here: by the time the session
                 // sees `Advance` it cannot say which of the nine ways to send
                 // it was used (§58).
                 let keys = crate::debug::input(&input);
-                if !keys.is_empty() {
-                    lines.push(String::new());
-                    lines.extend(keys);
+                // A few times a second, and at once for what a hand did or
+                // what went wrong. Its numbers differ on every frame, and one
+                // laid out on every frame would be measuring its own cost.
+                let at_once = (
+                    session.position(),
+                    keys.clone(),
+                    renderer.name(),
+                    (drawn.declined, drawn.stats.failed_bands),
+                );
+                if reporting.is_due(at_once, std::time::Instant::now()) {
+                    // Held in a local because the overlay borrows it: the
+                    // adapter's name is built on the way out of the backend
+                    // rather than stored as a `&'static str`, since it comes
+                    // from the driver.
+                    let device = renderer.device();
+                    reported = crate::debug::report(
+                        &session,
+                        counter.fps(),
+                        counter.worst_frame_time(),
+                        crate::debug::Backend {
+                            name: renderer.name(),
+                            device: device.as_deref(),
+                            declined: drawn.declined,
+                            failed_bands: drawn.stats.failed_bands,
+                            uploaded: renderer.uploaded(),
+                        },
+                    );
+                    if !keys.is_empty() {
+                        reported.push(String::new());
+                        reported.extend(keys);
+                    }
                 }
-                if let Some(scene) = overlay.get(lines, |lines| session.overlay_of(lines)) {
+                if let Some(scene) =
+                    overlay.get(reported.clone(), |lines| session.overlay_of(lines))
+                {
                     // In *screen* space: the overlay reports on the camera and
                     // must not be carried around by it.
                     drawn.add(&surviving!(renderer.draw(scene, onto, &frame)));
@@ -8091,6 +8128,9 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
     // `LeftAt::failed` any more; a run that ends now ends because somebody
     // closed the window or a watcher said so.
     window.close();
+    // Together, and with the window already gone. Left to be dropped, each
+    // would be asked, waited for and ended before the next was asked.
+    session.detach(Duration::from_millis(100));
     Ok(left)
 }
 
@@ -8278,7 +8318,7 @@ impl Session {
             if n > 0 {
                 body.push(Item::Linebreak);
             }
-            body.push(Item::Text { text: line.clone(), style: TextStyle::default() });
+            body.push(Item::Text { text: brief(line), style: TextStyle::default() });
         }
         let body = Content::from(vec![Item::Styled { style, body }]);
 
@@ -8319,6 +8359,22 @@ impl Session {
                     .next()
             })
             .flatten()
+    }
+}
+
+/// The most characters one line of an overlay may hold: three lines of the
+/// panel, about.
+const LONGEST_LINE: usize = 400;
+
+/// A line cut to what an overlay has room for.
+///
+/// A program may send 64 KiB in one note, and a traceback on one line is most
+/// of that. Set whole it took longer than a frame, for a panel that covered the
+/// slide and ran off the bottom of it. The terminal has all of it.
+fn brief(line: &str) -> String {
+    match line.char_indices().nth(LONGEST_LINE) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
     }
 }
 

@@ -35,7 +35,8 @@ throughout rendering code").
 
 `WM_DPICHANGED` is handled: the runtime updates the viewport scale and honours
 the suggested window rect, so dragging between the laptop panel and an external
-projector is correct without relayout.
+projector is correct without relayout. The rect is read through the system rather
+than by following the pointer (`docs/architecture/platform.md`).
 
 ## Consequences
 

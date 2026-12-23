@@ -385,6 +385,16 @@ key is everything its picture depends on. With every overlay in this section
 turned on at once — which no presenter would do — a frame's checking costs about
 80 µs.
 
+**The `D` overlay needed more than a cache**, because its words really are
+different on every frame: the frame rate is one of them. So it is written again
+four times a second (`debug::Refresh`), and at once when the slide, the keys
+pressed, the renderer or what it could not draw changes. A frame drawn in
+between owes one more, so the numbers left on a slide that has stopped moving
+are its last ones. The key card had no cache at all and now has one.
+
+**And one line is cut at 400 characters.** A program may send 64 KiB in one
+note. The terminal still has all of it.
+
 Two things fell out of writing it down. The search and an announcement shared
 the bottom-left corner, so an announcement is suppressed while a search is open;
 it is still in the notes. And `Session::ruler_ends` exists purely as a key,

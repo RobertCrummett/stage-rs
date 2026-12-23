@@ -102,6 +102,15 @@ pub struct Compiled {
     background: stage_render::Loader,
     /// Figures requested and not yet arrived.
     pending: std::collections::HashSet<stage_core::ResourceId>,
+    /// Large pictures a program sent, being made ready off this thread.
+    pictures: crate::pictures::Pictures,
+    /// Figures whose pixels a program supplied (§24).
+    ///
+    /// Their file is the placeholder and no longer what they show, so it must
+    /// never be read for one of these again: not when it finishes loading late,
+    /// not to restore a figure memory was taken back from -- which is why it is
+    /// not taken back from these -- and not to sharpen one looked at closely.
+    given: std::collections::HashSet<stage_core::ResourceId>,
     /// How many bytes of decoded figures to hold.
     ///
     /// `usize::MAX` by default, which is what an export wants: it needs every
@@ -574,6 +583,8 @@ impl Compiled {
             sizes: assets.sizes,
             background: loader,
             pending: deferred_ids,
+            pictures: crate::pictures::Pictures::default(),
+            given: std::collections::HashSet::new(),
             budget: usize::MAX,
             used: std::collections::HashMap::new(),
             clock: 0,
@@ -673,11 +684,16 @@ impl Compiled {
             if loaded.region.is_none() {
                 self.pending.remove(&id);
             }
+            if self.given.contains(&id) {
+                continue;
+            }
             match self.textures.absorb(loaded) {
                 Ok(()) => arrived += 1,
                 Err(e) => problems.push(format!("{}: {e}", self.describe(id))),
             }
         }
+        let made = self.pictures.take();
+        self.put_up(made, &mut arrived, &mut problems);
         for problem in &problems {
             self.diagnostics.warning(Span::DETACHED, problem.clone());
         }
@@ -693,10 +709,39 @@ impl Compiled {
         for loaded in self.background.wait() {
             let id = loaded.id;
             self.pending.remove(&id);
+            if self.given.contains(&id) {
+                continue;
+            }
             if let Err(e) = self.textures.absorb(loaded) {
                 let what = self.describe(id);
                 self.diagnostics
                     .warning(Span::DETACHED, format!("image '{what}' could not be loaded: {e}"));
+            }
+        }
+        let (made, mut problems) = (self.pictures.wait(), Vec::new());
+        self.put_up(made, &mut 0, &mut problems);
+        for problem in problems {
+            self.diagnostics.warning(Span::DETACHED, problem);
+        }
+    }
+
+    /// Shows pictures that were made off this thread.
+    fn put_up(
+        &mut self,
+        made: Vec<crate::pictures::Made>,
+        arrived: &mut usize,
+        problems: &mut Vec<String>,
+    ) {
+        for made in made {
+            match made.texture {
+                Some(texture) => {
+                    self.textures.insert_texture(made.id, texture);
+                    *arrived += 1;
+                }
+                None => problems.push(format!(
+                    "{}: a picture a program sent for it could not be used",
+                    self.describe(made.id)
+                )),
             }
         }
     }
@@ -740,7 +785,10 @@ impl Compiled {
             let held = self.textures.get(id);
             // A shed figure is resident and drawable but soft: read it again,
             // because the presenter is standing in front of it.
-            if held.is_some_and(|texture| !texture.is_shed()) || self.pending.contains(&id) {
+            if held.is_some_and(|texture| !texture.is_shed())
+                || self.pending.contains(&id)
+                || self.given.contains(&id)
+            {
                 continue;
             }
             let Some(path) = self.asset_path(id) else { continue };
@@ -782,6 +830,7 @@ impl Compiled {
             .textures
             .iter_ids()
             .filter(|id| !keep.contains(id) && !self.pending.contains(id))
+            .filter(|id| !self.given.contains(id))
             .map(|id| (self.used.get(&id).copied().unwrap_or(0), id))
             .collect();
         candidates.sort_unstable();
@@ -1262,11 +1311,51 @@ impl Compiled {
                     ));
                 };
                 match self.textures.insert_rgba8(id, *width, *height, rgba) {
-                    Ok(()) => Ok(true),
+                    Ok(()) => {
+                        // Newer than anything still being made for it.
+                        self.pictures.forget(id);
+                        self.given.insert(id);
+                        Ok(true)
+                    }
                     Err(e) => Err(format!("\"{target}\": {e}")),
                 }
             }
         }
+    }
+
+    /// [`Compiled::set_live`] for a presentation, which cannot wait for a large
+    /// picture to be made ready to draw.
+    ///
+    /// One is made on another thread and is shown by the [`Compiled::pump`]
+    /// that finds it finished; `Ok(false)`, because nothing has changed yet.
+    /// Everything else happens here and now, as it does there.
+    pub fn send_live(&mut self, target: &str, value: Value) -> Result<bool, String> {
+        let figure = match &value {
+            Value::Image { width, height, rgba }
+                if crate::pictures::is_large(*width, *height, rgba) =>
+            {
+                self.live
+                    .iter()
+                    .find(|slot| slot.name == target)
+                    .and_then(|slot| image_under(self.slides.get(slot.slide)?, slot.node))
+            }
+            _ => None,
+        };
+        match (figure, value) {
+            (Some(id), Value::Image { width, height, rgba }) => {
+                self.given.insert(id);
+                match self.pictures.make(id, (width, height), rgba, self.textures.max_dimension()) {
+                    Ok(()) => Ok(false),
+                    Err(rgba) => self.set_live(target, &Value::Image { width, height, rgba }),
+                }
+            }
+            (_, value) => self.set_live(target, &value),
+        }
+    }
+
+    /// Whether a figure shows what a program sent rather than its file.
+    pub fn is_given(&self, id: stage_core::ResourceId) -> bool {
+        self.given.contains(&id)
     }
 
     /// The plots on a slide, in the order the deck wrote them.

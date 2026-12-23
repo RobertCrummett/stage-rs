@@ -261,6 +261,15 @@ impl TextureCache {
         }
     }
 
+    /// Puts a texture made elsewhere under a handle, replacing what was there.
+    ///
+    /// [`TextureCache::insert_rgba8`] in two halves, for a caller that made the
+    /// texture on another thread because making it is most of the cost.
+    pub fn insert_texture(&mut self, id: ResourceId, texture: Texture) {
+        self.replace(id, texture);
+        self.failures.remove(&id);
+    }
+
     /// Puts a texture under a handle, saying so if another was there.
     ///
     /// The one place a texture *takes another's place*, and so the one place a

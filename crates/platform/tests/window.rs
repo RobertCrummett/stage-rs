@@ -698,6 +698,58 @@ fn a_stale_quit_does_not_close_the_next_window() {
     assert!(!second.should_close(), "the second window inherited the first one's quit");
 }
 
+/// Any program on the desktop may send this window any message. The one that
+/// says the display's scale has changed carries a pointer, and following one
+/// that points nowhere ended the talk.
+#[test]
+fn a_change_of_scale_with_a_bad_pointer_is_survived() {
+    let mut window = Window::new(&WindowConfig {
+        title: "stage test: scale".into(),
+        width: 400,
+        height: 300,
+        ..Default::default()
+    })
+    .expect("window creation");
+    window.poll_events();
+    window.own_pointer(PointerLook {
+        core_rgba: [255, 0, 191, 255],
+        outline_rgba: [0, 0, 0, 255],
+        ..PointerLook::default()
+    });
+    let handle = window.raw_handle();
+    let place = || {
+        let mut rect = sys::RECT::default();
+        // SAFETY: a live window and a valid out-parameter.
+        assert_ne!(unsafe { sys::GetWindowRect(handle, &mut rect) }, 0);
+        (rect.left, rect.top, rect.right, rect.bottom)
+    };
+    let before = place();
+
+    // Nowhere, almost nowhere, and an address no program can read; and a scale
+    // no display has, which must not be painted a cursor for.
+    for bad in [0isize, 0x10, 0x7FFF_FFFF_0000, -8] {
+        // SAFETY: a live window; what the message carries is the test.
+        unsafe { sys::SendMessageW(handle, sys::WM_DPICHANGED, 0xFFFF_FFFF, bad) };
+    }
+    assert_eq!(place(), before, "a rectangle was read from nowhere");
+
+    // A rectangle with no inside is not one to move to.
+    let empty = sys::RECT { left: 50, top: 50, right: 50, bottom: 50 };
+    // SAFETY: as above, with a pointer that is good for the call.
+    unsafe {
+        sys::SendMessageW(handle, sys::WM_DPICHANGED, 0x0060_0060, (&raw const empty) as isize)
+    };
+    assert_eq!(place(), before);
+
+    // And what Windows itself sends still moves it.
+    let asked = sys::RECT { left: 80, top: 90, right: 680, bottom: 590 };
+    // SAFETY: as above.
+    unsafe {
+        sys::SendMessageW(handle, sys::WM_DPICHANGED, 0x0060_0060, (&raw const asked) as isize)
+    };
+    assert_eq!(place(), (80, 90, 680, 590));
+}
+
 /// A swapchain's child window covers the client area and can be unmade twice.
 ///
 /// `GpuSurface` is what a presentation's swapchain is bound to, and what the

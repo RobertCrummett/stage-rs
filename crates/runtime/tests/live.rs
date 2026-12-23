@@ -1179,3 +1179,163 @@ fn a_region_laid_out_again_does_not_read_its_figures_again() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- pictures too large to make ready between two frames ---------------------
+
+/// How much of the picture is red, which nothing in these decks is.
+fn red(canvas: &Canvas) -> usize {
+    let is_red = |[r, g, b, _]: [u8; 4]| r > 200 && g < 60 && b < 60;
+    canvas.pixels().iter().filter(|p| is_red(p.to_rgba8())).count()
+}
+
+fn model_deck() -> Compiled {
+    compile(content![
+        place(Top + Left)
+            .at(inches(1.0), inches(1.0))
+            .body(live("model", image("mars.jpg").width(inches(6.0)))),
+    ])
+}
+
+fn picture(side: u32, rgba: [u8; 4]) -> Value {
+    Value::Image { width: side, height: side, rgba: rgba.repeat((side * side) as usize) }
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+#[test]
+fn a_large_picture_is_shown_later_and_never_over_a_newer_one() {
+    let mut deck = model_deck();
+    if deck.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    assert!(!deck.send_live("model", picture(700, RED)).expect("a region"), "not yet");
+    deck.finish_loading();
+    assert!(red(&render(&deck)) > 1000, "it never landed");
+
+    // Overtaken by one put there directly while it is still being made.
+    deck.send_live("model", picture(1500, RED)).expect("a region");
+    assert!(
+        deck.send_live("model", picture(32, BLUE)).expect("a region"),
+        "a small one is at once"
+    );
+    deck.finish_loading();
+    assert_eq!(red(&render(&deck)), 0, "the older picture landed on the newer");
+
+    // A name the deck has not got, and a picture that is not one, are still
+    // said here rather than by a thread nobody is listening to.
+    assert!(deck.send_live("nodel", picture(700, RED)).is_err());
+    let torn = Value::Image { width: 700, height: 700, rgba: vec![0; 4] };
+    assert!(deck.send_live("model", torn).is_err());
+}
+
+#[test]
+fn a_programs_picture_is_not_replaced_by_the_file_it_stands_in() {
+    // The file is a placeholder. It was read again, and shown, in three cases:
+    // arriving after the program's first picture, coming back to a slide whose
+    // figures memory had been taken back from, and looking closely.
+    let deck = |large: bool| {
+        let mut deck = model_deck();
+        if large {
+            deck.send_live("model", picture(900, RED)).expect("a region");
+        } else {
+            deck.set_live("model", &picture(200, RED)).expect("a region");
+        }
+        deck
+    };
+    for large in [false, true] {
+        let mut deck = deck(large);
+        if deck.is_empty() {
+            stage_testkit::skip("could not compile");
+            return;
+        }
+        // Asked for as arriving at the slide asks, and then allowed to land.
+        deck.want(0);
+        deck.finish_loading();
+        let shown = red(&render(&deck));
+        assert!(shown > 1000, "the file arrived late and was shown");
+
+        deck.set_texture_budget(1);
+        deck.evict(&[]);
+        deck.want(0);
+        deck.finish_loading();
+        assert_eq!(red(&render(&deck)), shown, "the file was read back in its place");
+
+        let mut session = Session::new(deck);
+        for _ in 0..24 {
+            session.act(&stage_runtime::Action::ZoomBy {
+                factor: 1.2,
+                at: stage_core::Point::new(Abs::inches(3.0), Abs::inches(3.0)),
+            });
+        }
+        session.tick(std::time::Duration::from_millis(600));
+        let _ = session.sharpen(3840.0 / (16.0 * 72.0));
+        assert!(!session.sharpening(), "it is being cut from the file");
+    }
+}
+
+#[test]
+fn a_program_sending_large_pictures_does_not_hold_a_frame() {
+    // Sixteen megapixels: 64 MiB down a pipe, premultiplied, and eleven smaller
+    // levels made of it. All of that was on the thread that draws, for as much
+    // as a second. A frame now takes it when it is ready.
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    let deck = model_deck();
+    if deck.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(deck);
+    session.attach(solver(
+        python,
+        "large-pictures",
+        &[
+            "live.wait_for_hello()",
+            "live.image('model', 4000, 4000, bytes([255, 0, 0, 255]) * 16000000)",
+            "live.log('sent')",
+            "live.read_message()",
+        ],
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut worst = std::time::Duration::ZERO;
+    while red(&draw(&session)) < 1000 && std::time::Instant::now() < deadline {
+        let began = std::time::Instant::now();
+        session.poll_programs();
+        session.sharpen(1.0);
+        worst = worst.max(began.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(red(&draw(&session)) > 1000, "it never landed");
+    println!("the longest a frame spent on it: {worst:?}");
+    // Loose, for a busy machine: it is a few milliseconds, and was hundreds.
+    assert!(worst < std::time::Duration::from_millis(100), "a frame spent {worst:?} on it");
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn stopping_several_programs_takes_as_long_as_stopping_one() {
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    let deck = deck();
+    if deck.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(deck);
+    for n in 0..5 {
+        // Not one of them listens, so every one runs its grace out.
+        session.attach(solver(python, &format!("deaf-{n}"), &["import time", "time.sleep(60)"]));
+    }
+    let began = std::time::Instant::now();
+    session.detach(std::time::Duration::from_millis(600));
+    let took = began.elapsed();
+    println!("five programs that would not stop took {took:?}");
+    // One after another is three seconds of grace alone.
+    assert!(took < std::time::Duration::from_millis(2500), "took {took:?}");
+}

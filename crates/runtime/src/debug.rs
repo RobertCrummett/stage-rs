@@ -22,6 +22,7 @@
 //! pressed the key by accident should see the same talk afterwards.
 
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use crate::app::Session;
 
@@ -31,6 +32,53 @@ use crate::app::Session;
 /// present them — the frame loop stacks them, a test reads them, and a future
 /// console could put them somewhere else entirely.
 pub type Lines = Vec<String>;
+
+/// How often the overlay's figures are read again.
+///
+/// Four times a second: a frame rate that changes faster than that cannot be
+/// read, and laying the panel out is a few milliseconds of the frame it is
+/// reporting on.
+const READ_EVERY: Duration = Duration::from_millis(250);
+
+/// When to write the overlay again.
+///
+/// `K` is what is shown at once if it changes, however lately it was written.
+#[derive(Debug)]
+pub struct Refresh<K> {
+    shown: Option<(K, Instant)>,
+    /// A frame was drawn with what was written before it, so there is
+    /// something newer to say even if no other frame is ever drawn.
+    owed: bool,
+}
+
+impl<K> Default for Refresh<K> {
+    fn default() -> Self {
+        Self { shown: None, owed: false }
+    }
+}
+
+impl<K: PartialEq> Refresh<K> {
+    /// Whether the frame being drawn now is to write it again.
+    pub fn is_due(&mut self, at_once: K, now: Instant) -> bool {
+        let still_good = self.shown.as_ref().is_some_and(|(key, at)| {
+            *key == at_once && now.saturating_duration_since(*at) < READ_EVERY
+        });
+        self.owed = still_good;
+        if !still_good {
+            self.shown = Some((at_once, now));
+        }
+        !still_good
+    }
+
+    /// Whether a frame should be drawn for this alone.
+    pub fn is_owed(&self, now: Instant) -> bool {
+        self.owed
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= READ_EVERY)
+    }
+}
 
 /// Which renderer drew the last frame, and how much of it it managed.
 ///

@@ -58,9 +58,27 @@ records which step-addressed nodes it found again, and `Session::update_live`
 values onto them at once, without easing; a value put into the deck directly is
 caught up with on the next `tick`.
 
+**A large picture is made ready on another thread.** Premultiplying one and
+making its smaller levels is 4 ms at 512 pixels square, 100 at 4096 and a second
+at 4095, whose halves are not whole. So from a running program, anything over
+256 × 256 goes to a worker (`stage_runtime::pictures`) and the slide shows the
+picture before it until `Compiled::pump` finds it done. One waits per figure and
+a newer one replaces it, so a fast solver never builds a queue; the one being
+made is always finished, so it never starves the slide either; and a small
+picture put in meanwhile cancels an older large one. `Compiled::set_live` itself
+still does everything before it returns.
+
+**A figure a program has drawn is no longer its file.** The file is the
+placeholder, and it used to come back: when it finished loading after the first
+picture arrived, when the slide was returned to after its memory had been taken
+back, and when somebody zoomed in far enough for the runtime to read the file
+for more detail. `Compiled` now remembers which figures were given their pixels,
+never reads the file for one, and never takes its memory back, since there would
+be nothing to restore it from.
+
 So there are two paths and not three: everything that is not pixels is relaid,
 inside its own region, immediately. There is **no dirty-flag model** underneath
-this and nothing defers the work to a later frame. `stage-live` once carried a
+this and nothing defers that work to a later frame. `stage-live` once carried a
 `Value::changes_layout` that purported to decide it and got it wrong — it said a
 `Series` did not need layout — and it is gone rather than corrected, because the
 question is not the value's to answer: what an update costs depends on what the

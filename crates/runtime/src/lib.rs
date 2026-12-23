@@ -31,6 +31,7 @@ pub mod outline;
 pub mod pace;
 pub mod package;
 pub mod panes;
+mod pictures;
 pub mod plots;
 pub mod rebuilt;
 pub mod renderer;

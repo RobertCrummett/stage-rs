@@ -35,7 +35,7 @@ Two rules hold the design up:
 
   | | |
   |---|---|
-  | A read never reaches the frame loop | each stream has a thread that does nothing but read and forward |
+  | A read never reaches the frame loop | each stream has a thread that reads, puts messages together and hands them over whole |
   | A write never reaches it either | `send` hands bytes to a **bounded** queue and a writing thread, and answers `false` rather than waiting |
   | Nothing is ever joined here | a reader blocked on a pipe a grandchild holds never returns; threads are abandoned |
   | A poll is bounded | 4096 messages and 8 MiB, and what is left arrives at the next one |
@@ -117,17 +117,21 @@ presentation can consume them. With unbounded channels that arithmetic has only
 one ending: **12.8 million reports out of a single `poll`, and a thirty-gigabyte
 allocation on the way to an abort.**
 
-So there are three bounds, and they compose:
+So there are bounds, and they compose:
 
-- **The channels are bounded.** A reader thread that cannot hand its chunk over
-  stops reading; the pipe fills; the kernel blocks the child's next `write`.
-  Backpressure is a facility the pipe already has and this is what lets it
-  through. Four megabytes in flight per stream.
+- **What a reader may hold is bounded, in bytes.** A reader thread that has four
+  megabytes nobody has taken stops reading; the pipe fills; the kernel blocks
+  the child's next `write`. Backpressure is a facility the pipe already has and
+  this is what lets it through. Bytes and not messages, because one message may
+  be a picture of 64 MiB; one larger than the whole allowance goes through by
+  itself, since refusing it would be waiting for ever.
 - **A poll takes a frame's worth**: 4096 messages or 8 MiB of payload,
   whichever comes first, and what is left is waiting sixteen milliseconds
-  later. Reading and decoding are interleaved rather than done in two passes,
-  so the decoder's own buffer holds one chunk and a partial frame rather than
-  whatever the channel had.
+  later.
+- **Messages are put together on the reader's thread**, not by the poll. A
+  picture of 4095 pixels square took 27 to 71 ms to assemble and copy out of its
+  frame, on the thread that draws, every time one was sent. The poll that takes
+  it now costs a quarter of a millisecond, whatever its size.
 - **Only the newest update for each name survives a poll.** A thousand values
   for one curve between two frames are a thousand layouts of which nine hundred
   and ninety-nine are drawn over before anybody sees them. The runtime coalesces
@@ -226,6 +230,9 @@ not change layout. What `set_live` actually does:
 |---|---|
 | `Text`, `Scalar`, `Series` | the value goes into the deck's placeholder and **that region's subtree is laid out again** |
 | `Image` | the texture's pixels are replaced and **nothing is measured** |
+
+A large `Image` is made ready on another thread first and shown when it is done:
+`docs/architecture/live.md`.
 
 Nothing outside the region moves in any case, and there is no dirty-flag model
 under this: the subtree is relaid immediately, on the frame loop, and the cost
@@ -358,6 +365,11 @@ Three decisions inside it:
   child's stdout and the blocked read returns zero, which is what lets those
   threads retire rather than accumulate. It is the remedy and not the
   guarantee — see above — because a machine may refuse the group.
+- **Several programs are stopped together** (`Child::shutdown_all`). All are
+  asked, the grace runs once for all of them, what is left is ended, and the
+  half second allowed for that to take effect is shared too. One after another,
+  five that would not listen were five graces and five waits, on a deck somebody
+  had closed.
 - **Every process is reaped, and never on the frame loop.** A killed process
   that has not gone within the deadline is handed to a detached thread that
   waits for it. Dropping the handle instead does not wait, which on Unix leaves
