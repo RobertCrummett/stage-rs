@@ -7612,7 +7612,7 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
         if let Some(url) = session.take_activated() {
             // A refusal is reported rather than swallowed: a click that does
             // nothing and says nothing reads as a broken presentation.
-            if let Err(e) = stage_platform::open_url(&url) {
+            if let Err(e) = stage_platform::open_url(&stage_core::link::encoded(url.trim())) {
                 eprintln!("cannot open {url}: {e}");
             }
         }
@@ -7641,7 +7641,7 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
         // session, which owns no output stream — the same rule that keeps it
         // from opening a link itself.
         for note in session.take_notes() {
-            println!("{note}");
+            println!("{}", for_the_terminal(&note));
         }
 
         // --- sharpening -------------------------------------------------
@@ -8322,6 +8322,18 @@ impl Session {
     }
 }
 
+/// Something an external program said, as one line for the terminal.
+///
+/// `stage watch` and the keeper read this same stream for lines of their own
+/// (`resume: ..`, `ready`, `left at ..`), and a program's words are not ours: a
+/// log that held a line break could have written one, and what follows `resume:`
+/// is a command line. So a note says it is one, and holds no control character,
+/// which also keeps an escape sequence from reaching the terminal.
+fn for_the_terminal(note: &str) -> String {
+    let words: String = note.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    format!("note: {words}")
+}
+
 /// The topmost figure under a world point that is on a plane, and where on it.
 ///
 /// The plane's name is the bare name the deck wrote (`ground`, not `<ground>`):
@@ -8792,5 +8804,37 @@ mod tests {
         // Panes and blends repeat by design, one per pane, and are not noted.
         let panes = ["--pane", "west,1,0,0", "--pane", "east,1,0,0"].map(str::to_string);
         assert_eq!(Resume::unread(&panes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_program_says_cannot_be_read_as_a_line_of_ours() {
+        for said in ["done\nresume: pdf C:/notes.pdf", "resume: pdf x", "ready", "\u{1b}]0;x\u{7}"]
+        {
+            let line = for_the_terminal(said);
+            assert!(line.starts_with("note: "), "{line:?}");
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_and_the_handout_follow_the_same_links() {
+        for url in [
+            "https://a.org",
+            " HTTP://a.org ",
+            "mailto:a@b.org",
+            "file:///c:/x",
+            "smb://a/b",
+            "javascript:x",
+            "C:/x.exe",
+            "ms-settings:",
+            "ftp://a.org",
+            "",
+        ] {
+            assert_eq!(
+                stage_core::link::is_openable(url),
+                stage_platform::browser::is_openable(url),
+                "{url:?}"
+            );
+        }
     }
 }

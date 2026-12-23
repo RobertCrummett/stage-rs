@@ -1,5 +1,11 @@
 # Build settings that are facts about the systems this runs on, not choices.
 
+# Windows' own libraries come from its own directory and never from beside the
+# executable (`LOAD_LIBRARY_SEARCH_SYSTEM32`). `stage build` says the same for a
+# single-file deck; see `crates/stage/src/toolchain.rs`.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-Clink-arg=/DEPENDENTLOADFLAG:0x800"]
+
 [env]
 # The oldest macOS an Intel build of the engine targets. Rust's own default
 # for an Intel Mac is 10.12, and for a target that old the SDK links Core

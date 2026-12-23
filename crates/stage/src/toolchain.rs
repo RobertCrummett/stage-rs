@@ -333,6 +333,12 @@ pub fn build_with(source: &Path, extra: &[String], optimise: bool) -> Result<Pat
     // the radiometric talk.
     if cfg!(all(windows, target_env = "msvc")) {
         args.push("-Ctarget-feature=+crt-static".into());
+        // And the system's libraries from the system's directory. Windows looks
+        // beside an executable first, so a `dwmapi.dll` in the folder a talk was
+        // copied to -- a downloads folder, a shared stick -- would be loaded into
+        // it. 0x800 is `LOAD_LIBRARY_SEARCH_SYSTEM32`, and a deck needs nothing
+        // from anywhere else. `.cargo/config.toml` says it for the workspace.
+        args.push("-Clink-arg=/DEPENDENTLOADFLAG:0x800".into());
     }
     args.extend(extra.iter().map(std::ffi::OsString::from));
 
@@ -1321,7 +1327,7 @@ impl Running {
                 // Protocol lines are consumed rather than echoed. They are this
                 // loop's business, and a `resume:` line printed on every save
                 // would bury the one line that matters when a build goes wrong.
-                let note = if line.trim() == "ready" {
+                let note = if line == "ready" {
                     Note::Ready
                 } else if let Some(arguments) = resume_from(&line) {
                     Note::Resume(arguments)
@@ -1511,10 +1517,13 @@ fn changed_at(source: &Path) -> Option<std::time::SystemTime> {
 /// is worth restoring — the slide and step, whether the overlay was up, where
 /// the camera was — and this passes whatever it says through untouched, so
 /// adding to that list needs no change here.
+///
+/// It opens with a flag, as every one the runtime writes does. What comes back
+/// is the front of a command line, where a bare word would be a *verb*.
 fn resume_from(line: &str) -> Option<Vec<String>> {
     let arguments: Vec<String> =
         line.strip_prefix("resume: ")?.split_whitespace().map(str::to_string).collect();
-    (!arguments.is_empty()).then_some(arguments)
+    arguments.first().is_some_and(|first| first.starts_with("--")).then_some(arguments)
 }
 
 #[cfg(test)]
@@ -1536,6 +1545,7 @@ mod tests {
         assert_eq!(resume_from("left at 7.2"), None);
         assert_eq!(resume_from("resume:"), None, "a prefix with nothing after it is nothing");
         assert_eq!(resume_from("resume: "), None);
+        assert_eq!(resume_from("resume: pdf C:/notes.pdf"), None, "a verb is not a position");
         assert_eq!(resume_from("  resume: --at 1.1"), None, "the prefix is the whole start");
     }
 

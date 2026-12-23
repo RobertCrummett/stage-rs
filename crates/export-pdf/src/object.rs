@@ -257,28 +257,7 @@ fn utf16_hex(text: &str) -> String {
 /// Everything else — a space, a control character, a line break pasted in with
 /// the address, anything above U+007F — is encoded rather than trusted.
 pub(crate) fn uri(url: &str) -> String {
-    let mut encoded = String::with_capacity(url.len() + 2);
-    for byte in url.bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                // Unreserved (RFC 3986 §2.3).
-                b'-' | b'.' | b'_' | b'~'
-                // Reserved: gen-delims then sub-delims (§2.2), which are
-                // structural and must reach the reader as themselves.
-                | b':' | b'/' | b'?' | b'#' | b'[' | b']' | b'@'
-                | b'!' | b'$' | b'&' | b'\'' | b'(' | b')'
-                | b'*' | b'+' | b',' | b';' | b'='
-                // Already-encoded escapes stay escaped exactly once.
-                | b'%'
-            );
-        if keep {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    literal(&encoded)
+    literal(&stage_core::link::encoded(url))
 }
 
 thread_local! {

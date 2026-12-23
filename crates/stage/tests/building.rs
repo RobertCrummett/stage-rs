@@ -388,37 +388,85 @@ fn a_built_deck_carries_its_c_runtime() {
     );
 }
 
+/// And it takes Windows' own libraries from Windows' own directory, never from
+/// the folder it was copied to: a `dwmapi.dll` left beside a talk is not loaded.
+///
+/// Read from the header rather than by planting one, because a build that got
+/// this wrong would answer with a dialog box and wait.
+#[test]
+#[cfg(all(windows, target_env = "msvc"))]
+fn a_built_deck_loads_system_libraries_from_the_system_alone() {
+    let at = scratch("planted");
+    let source = at.join("talk.rs");
+    std::fs::write(&source, hello()).expect("writing the deck");
+    let built = stage::toolchain::build(&source, &[]).expect("it builds");
+    let image = std::fs::read(&built).expect("the executable");
+    let image = Pe::read(&image).expect("a PE image");
+    // `IMAGE_LOAD_CONFIG_DIRECTORY64::DependentLoadFlags`, in data directory 10.
+    let config = image.directory(10).expect("a load configuration");
+    assert_eq!(image.u16_at(config + 0x4E), Some(0x800), "LOAD_LIBRARY_SEARCH_SYSTEM32");
+}
+
+/// A PE32+ image, as far as these tests read one.
+#[cfg(all(windows, target_env = "msvc"))]
+struct Pe<'a> {
+    image: &'a [u8],
+    /// Where the optional header is, how long it is, and how many sections
+    /// follow it.
+    optional: usize,
+    optional_size: usize,
+    sections: usize,
+}
+
+#[cfg(all(windows, target_env = "msvc"))]
+impl<'a> Pe<'a> {
+    fn read(image: &'a [u8]) -> Option<Self> {
+        let mut pe = Self { image, optional: 0, optional_size: 0, sections: 0 };
+        let at = pe.u32_at(0x3C)? as usize;
+        (image.get(at..at + 4)? == b"PE\0\0").then_some(())?;
+        pe.sections = usize::from(pe.u16_at(at + 6)?);
+        pe.optional_size = usize::from(pe.u16_at(at + 20)?);
+        pe.optional = at + 24;
+        (pe.u16_at(pe.optional)? == 0x20B).then_some(pe) // PE32+
+    }
+
+    fn u16_at(&self, at: usize) -> Option<u16> {
+        Some(u16::from_le_bytes(self.image.get(at..at + 2)?.try_into().ok()?))
+    }
+
+    fn u32_at(&self, at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(self.image.get(at..at + 4)?.try_into().ok()?))
+    }
+
+    /// A relative virtual address as a file offset, through the section table.
+    fn offset(&self, rva: u32) -> Option<usize> {
+        let table = self.optional + self.optional_size;
+        (0..self.sections).find_map(|n| {
+            let header = table + n * 40;
+            let (size, address, raw) =
+                (self.u32_at(header + 8)?, self.u32_at(header + 12)?, self.u32_at(header + 20)?);
+            (address..address + size).contains(&rva).then(|| (rva - address + raw) as usize)
+        })
+    }
+
+    /// Where a data directory's contents are in the file.
+    fn directory(&self, n: usize) -> Option<usize> {
+        self.offset(self.u32_at(self.optional + 112 + n * 8)?)
+    }
+}
+
 /// The DLL names in a PE32+ image's import directory.
 #[cfg(all(windows, target_env = "msvc"))]
 fn imported_dlls(image: &[u8]) -> Option<Vec<String>> {
-    let u16_at = |at: usize| Some(u16::from_le_bytes(image.get(at..at + 2)?.try_into().ok()?));
-    let u32_at = |at: usize| Some(u32::from_le_bytes(image.get(at..at + 4)?.try_into().ok()?));
-    let pe = u32_at(0x3C)? as usize;
-    (image.get(pe..pe + 4)? == b"PE\0\0").then_some(())?;
-    let sections = usize::from(u16_at(pe + 6)?);
-    let optional = pe + 24;
-    let optional_size = usize::from(u16_at(pe + 20)?);
-    (u16_at(optional)? == 0x20B).then_some(())?; // PE32+
-    // Data directory 1 is the import table, as a relative virtual address.
-    let import_rva = u32_at(optional + 112 + 8)?;
-    // Relative virtual addresses to file offsets, through the section table.
-    let table = optional + optional_size;
-    let to_offset = |rva: u32| -> Option<usize> {
-        (0..sections).find_map(|n| {
-            let header = table + n * 40;
-            let (size, address, raw) =
-                (u32_at(header + 8)?, u32_at(header + 12)?, u32_at(header + 20)?);
-            (address..address + size).contains(&rva).then(|| (rva - address + raw) as usize)
-        })
-    };
+    let pe = Pe::read(image)?;
     let mut names = Vec::new();
-    let mut descriptor = to_offset(import_rva)?;
+    let mut descriptor = pe.directory(1)?;
     loop {
-        let name_rva = u32_at(descriptor + 12)?;
+        let name_rva = pe.u32_at(descriptor + 12)?;
         if name_rva == 0 {
             break;
         }
-        let start = to_offset(name_rva)?;
+        let start = pe.offset(name_rva)?;
         let end = start + image.get(start..)?.iter().position(|&byte| byte == 0)?;
         names.push(String::from_utf8_lossy(&image[start..end]).into_owned());
         descriptor += 20;

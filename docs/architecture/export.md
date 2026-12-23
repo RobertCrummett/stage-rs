@@ -44,7 +44,7 @@ to states loses nothing in the handout.
 | Transparency | `ExtGState` constant alpha, shared between shapes that use the same value; a faded group of several things is a transparency group. See below |
 | Transforms | one `cm` per node |
 | Clips | `W n`, or `W* n` for an even-odd clip rule |
-| Links | `/Annots` link annotations with a percent-encoded `/URI` action (§13), over the region `Scene::links` gives — what the runtime tests a click against |
+| Links | `/Annots` link annotations with a percent-encoded `/URI` action (§13), over the region `Scene::links` gives — what the runtime tests a click against. A URL the window would refuse to open is left out, and reported |
 | Slide order | page order |
 
 ### Text is text, where the font allows it

@@ -20,6 +20,10 @@ use crate::error::{Error, Result};
 use crate::sys;
 
 /// The schemes a presentation may open.
+///
+/// `stage_core::link` has the same list for the exporter and for `check`. This
+/// crate depends on nothing, so it keeps its own, and the runtime's tests hold
+/// the two together.
 const ALLOWED: [&str; 3] = ["http://", "https://", "mailto:"];
 
 /// Whether a URL is one this will open.
@@ -32,11 +36,21 @@ pub fn is_openable(url: &str) -> bool {
 ///
 /// Returns an error for a scheme that is not allowed, so a caller can say why
 /// nothing happened rather than leaving a click that does nothing (§34).
+///
+/// And for one that is not written as an address: the caller encodes it
+/// (`stage_core::link::encoded`). The shell puts what it is given on a
+/// browser's command line, where a quotation mark ends the address and starts
+/// an argument.
 pub fn open(url: &str) -> Result<()> {
-    if !is_openable(url) {
+    if !is_openable(url) || !is_one_word(url.trim()) {
         return Err(Error { call: "open", code: 0 });
     }
     launch(url.trim())
+}
+
+/// Whether nothing in a URL could end it early on a command line.
+fn is_one_word(url: &str) -> bool {
+    url.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'"')
 }
 
 /// Hands the URL to the shell.
@@ -105,6 +119,16 @@ mod tests {
         ] {
             assert!(!is_openable(url), "{url} should be refused");
         }
+    }
+
+    #[test]
+    fn an_address_that_could_carry_an_argument_is_refused() {
+        // Refused before anything is launched, so this opens no browser.
+        for url in ["https://a.org/\" --flag", "https://a.org/a b", "https://a.org/a\nb"] {
+            assert!(!is_one_word(url), "{url:?}");
+            assert!(open(url).is_err(), "{url:?}");
+        }
+        assert!(is_one_word("https://a.org/x?y=(1)&z=%20'#f"));
     }
 
     #[test]

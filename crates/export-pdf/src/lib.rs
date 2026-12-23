@@ -198,6 +198,7 @@ pub fn export(
     // is one question.
     let mut leads: BTreeMap<stage_core::Name, Option<usize>> = BTreeMap::new();
     let mut nowhere: BTreeSet<stage_core::Name> = BTreeSet::new();
+    let mut refused: BTreeSet<Box<str>> = BTreeSet::new();
 
     for (index, scene) in scenes.iter().enumerate() {
         // Scoped so that the borrows this closure holds are given back before
@@ -358,7 +359,19 @@ pub fn export(
         let mut annotations = Vec::with_capacity(drawn.links.len());
         for (rect, link) in &drawn.links {
             let action = match link {
-                Link::Url(url) => format!("/S /URI /URI {}", uri(url)),
+                // The window's rule (`stage_core::link::is_openable`), because a
+                // handout travels further than the talk does and a reader given
+                // `file:` or `javascript:` may act on it.
+                Link::Url(url) if !stage_core::link::is_openable(url) => {
+                    if refused.insert(url.clone()) {
+                        problems.push(format!(
+                            "a link leads to `{url}`, and only http, https and mailto are \
+                             followed: it is not clickable in the export"
+                        ));
+                    }
+                    continue;
+                }
+                Link::Url(url) => format!("/S /URI /URI {}", uri(url.trim())),
                 Link::Name(name) => {
                     // The first page carrying the name, which is the first step
                     // of the first slide carrying it: where the live
@@ -1249,6 +1262,21 @@ endstream"
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/URI (https://example.org/paper)"));
         assert!(text.contains("/Annots ["));
+    }
+
+    #[test]
+    fn a_link_the_window_would_refuse_is_not_in_the_handout_either() {
+        for url in ["file:///C:/Windows/System32/cmd.exe", "javascript:alert(1)", "smb://a/b"] {
+            let mut scene = Scene::new();
+            let id = square(&mut scene, 100.0, Color::WHITE);
+            scene.set_link(id, url);
+            let (bytes, problems) =
+                exported(&[scene.clone(), scene], &mut no_images, &mut no_fonts);
+            let text = text_of(&bytes);
+            assert!(!text.contains("/Subtype /Link"), "{url}: {text}");
+            assert_eq!(problems.len(), 1, "said once: {problems:?}");
+            assert!(problems[0].contains(url), "{}", problems[0]);
+        }
     }
 
     /// Three pages: a citation on the first, a page of something else, and the

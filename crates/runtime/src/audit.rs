@@ -169,13 +169,13 @@ const FOLLOWED: &str =
 /// right and it is *silent to the author*: the deck compiles, the link is
 /// underlined, the presenter clicks it during the talk and nothing happens.
 ///
-/// Asked of [`stage_platform::browser::is_openable`] rather than of a list
+/// Asked of [`stage_core::link::is_openable`] rather than of a list
 /// written out here, so the audit and the runtime can never disagree about what
 /// will open — which is the only way this check is worth having.
 fn links_that_will_not_open(scene: &Scene, slide: usize, notes: &mut Vec<Note>) {
     for node in scene.nodes() {
         let Some(url) = node.link.as_deref().and_then(Link::url) else { continue };
-        if stage_platform::browser::is_openable(url) {
+        if stage_core::link::is_openable(url) {
             continue;
         }
         notes.push(Note {

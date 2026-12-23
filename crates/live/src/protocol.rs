@@ -51,6 +51,13 @@ pub const MAX_FRAME: usize = 64 << 20;
 /// show.
 pub const MAX_TEXT: usize = 64 << 10;
 
+/// The longest name of an object or a plane, in bytes of UTF-8.
+///
+/// A name is looked up and, when nothing answers to it, *quoted*: in a note, in
+/// the terminal, on the overlay. Nothing an author would tag an object with is
+/// near this.
+pub const MAX_NAME: usize = 1 << 10;
+
 /// What an update carries.
 ///
 /// §52's list, with a curve and a point set sharing one representation because
@@ -232,6 +239,11 @@ pub enum Error {
         /// How many bytes the string claimed.
         claimed: usize,
     },
+    /// An object's name was longer than [`MAX_NAME`].
+    NameTooLong {
+        /// How many bytes the name claimed.
+        claimed: usize,
+    },
     /// A name or string was not valid UTF-8.
     NotText,
     /// The payload ended before the fields it promised.
@@ -267,6 +279,11 @@ impl std::fmt::Display for Error {
                 "a string claimed {claimed} bytes, past the {MAX_TEXT}-byte limit; \
                  text is set in a font when it arrives, so this channel carries a \
                  status line rather than a log file"
+            ),
+            Self::NameTooLong { claimed } => write!(
+                f,
+                "a name claimed {claimed} bytes, past the {MAX_NAME}-byte limit; it is the \
+                 name the deck tagged the object with"
             ),
             Self::NotText => write!(f, "a name or string was not valid UTF-8"),
             Self::Short { what, needed, had } => {
@@ -609,8 +626,12 @@ impl<'a> Reader<'a> {
         Ok(f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
     }
 
+    /// A name, refused past [`MAX_NAME`].
     fn string(&mut self, what: &'static str) -> Result<String, Error> {
         let len = self.u32(what)? as usize;
+        if len > MAX_NAME {
+            return Err(Error::NameTooLong { claimed: len });
+        }
         let bytes = self.bytes(len, what)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| Error::NotText)
     }
@@ -619,7 +640,7 @@ impl<'a> Reader<'a> {
     ///
     /// The three strings that become *type* on a slide — a text update, a log
     /// line, a failure — as opposed to the object name, which is a lookup key
-    /// and is bounded by the frame like any other field. The length is checked
+    /// and has a bound of its own, [`MAX_NAME`]. The length is checked
     /// before the bytes are read, so nothing the size of the claim is ever
     /// allocated, and the frame is still skipped whole on its length.
     fn bounded_string(&mut self, what: &'static str) -> Result<String, Error> {
@@ -816,6 +837,20 @@ mod tests {
             assert!(decoder.pending() <= chunk.len(), "none of the body is kept");
         }
         assert_eq!(answers, [Err(Error::TooLarge(len)), Ok(next)]);
+    }
+
+    #[test]
+    fn a_name_nobody_would_write_is_refused() {
+        let update = |name: String| {
+            let mut decoder = Decoder::new();
+            decoder.feed(&encode(&Message::Update { target: name, value: Value::Scalar(1.0) }));
+            decoder.next_message().expect("a verdict")
+        };
+        assert!(update("n".repeat(MAX_NAME)).is_ok());
+        assert_eq!(
+            update("n".repeat(MAX_NAME + 1)),
+            Err(Error::NameTooLong { claimed: MAX_NAME + 1 })
+        );
     }
 
     #[test]

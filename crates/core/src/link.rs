@@ -52,6 +52,58 @@ impl Link {
     }
 }
 
+/// The schemes a link may lead out of a deck by.
+///
+/// A presentation is a document, and documents do not get to start processes.
+/// `ShellExecuteW` will run a `file:` URL, a UNC path or anything else with a
+/// registered handler, and a PDF reader handed one may do the same. Listed here
+/// so that widening it is a decision somebody makes on purpose.
+const SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
+
+/// Whether a URL is one a deck may lead to: `http`, `https` or `mailto`.
+///
+/// Asked by the window when a link is followed, by the exporter before it
+/// writes one, and by `check`, so that the three cannot disagree.
+#[must_use]
+pub fn is_openable(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    SCHEMES.iter().any(|scheme| lower.starts_with(scheme))
+}
+
+/// A URL with everything RFC 3986 does not allow in one percent-encoded.
+///
+/// What survives is the RFC's own character set: the unreserved characters,
+/// both classes of delimiter, and `%` itself, since encoding an escape again
+/// would change where the link goes. A space, a quotation mark, a line break
+/// pasted in with the address and anything above U+007F are encoded, the last
+/// as its UTF-8. So what is handed to a PDF reader or to a command line is one
+/// address, whatever was in it.
+#[must_use]
+pub fn encoded(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for byte in url.bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                // Unreserved (RFC 3986 §2.3).
+                b'-' | b'.' | b'_' | b'~'
+                // Reserved: gen-delims then sub-delims (§2.2), which are
+                // structural and must arrive as themselves.
+                | b':' | b'/' | b'?' | b'#' | b'[' | b']' | b'@'
+                | b'!' | b'$' | b'&' | b'\'' | b'(' | b')'
+                | b'*' | b'+' | b',' | b';' | b'='
+                // An escape that is already there.
+                | b'%'
+            );
+        if keep {
+            out.push(char::from(byte));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 impl From<&str> for Link {
     fn from(url: &str) -> Self {
         Self::Url(url.into())
@@ -84,6 +136,15 @@ impl Display for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_handed_on_is_one_address() {
+        assert_eq!(encoded("https://a.org/x?y=1&z=%20#f"), "https://a.org/x?y=1&z=%20#f");
+        assert_eq!(
+            encoded("https://a.org/\" --flag \r\n<caf\u{e9}>"),
+            "https://a.org/%22%20--flag%20%0D%0A%3Ccaf%C3%A9%3E"
+        );
+    }
 
     #[test]
     fn a_string_is_a_url_and_a_name_is_a_name() {

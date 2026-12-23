@@ -94,6 +94,12 @@ A child can put any four bytes anywhere, and the reader assumes none of them.
   sixty-four gigabytes before a single point had been read. A point is sixteen
   bytes, so what remains in the body is the bound; the frame still fails with a
   `Short` naming what was missing.
+- **A name is refused past `MAX_NAME`** (1 KiB). One that nothing answers to is
+  quoted in a note, and 64 MiB of it was laid out on the overlay.
+- **What a program says is printed as one line that begins `note:`**, with no
+  control character in it. `stage watch` and the keeper read the same stream for
+  `resume:`, and what follows that word is a command line, so a log that held a
+  line break could have chosen the next deck's arguments.
 - **A string is refused past `MAX_TEXT`** (64 KiB), separately from the frame
   limit and for a different reason. `MAX_FRAME` is a bound on *pixels*, and
   pixels are cheap — memcpy'd into a texture, measured by nobody. A string is
