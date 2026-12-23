@@ -10,7 +10,7 @@ that is still working. The same deck exports to a PDF with searchable text.
 
 It was made for scientific talks, by somebody who gives them.
 
-![The Navier-Stokes momentum equation, each term braced and named](docs/images/maths.png)
+![The Navier-Stokes momentum equation, each term braced and named](docs/images/navier-stokes.png)
 
 **Mathematics**, typed in a compact notation.
 
@@ -18,7 +18,7 @@ It was made for scientific talks, by somebody who gives them.
 
 **Plots** that rule their axes again as you zoom, and keep the key in view.
 
-![Magnetic and VLF maps of the same ground, zooming together, with a cross on each at the same place](docs/images/maps.gif)
+![Magnetic and VLF maps of the same ground, zooming together, with a cross on each at the same place](docs/images/paired-maps.gif)
 
 **Maps** of the same ground that zoom together, with the pointer marked on both.
 
