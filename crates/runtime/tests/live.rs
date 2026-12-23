@@ -799,3 +799,383 @@ fn what_a_program_says_reaches_the_developer_overlay() {
 
     session.detach(std::time::Duration::from_millis(500));
 }
+
+/// A map on a plane, inside a live region: the shape of a program that answers
+/// a question about where the presenter is pointing by repainting the map.
+fn pointing_deck() -> Compiled {
+    compile(content![place(Top + Left).at(inches(1.0), inches(1.0)).body(live(
+        "map",
+        image("terrain.png").width(inches(6.0)).plane("ground", extent(100.0, 200.0, 106.0, 203.0)),
+    )),])
+}
+
+/// A program that says every pointer message it is sent.
+fn reporter(python: &str, name: &str, follows: bool) -> Program {
+    let program = solver(
+        python,
+        name,
+        &[
+            "live.wait_for_hello()",
+            "live.log('ready')",
+            "while True:",
+            "    message = live.read_message()",
+            "    if message is None or message[0] == 'shutdown':",
+            "        break",
+            "    if message[0] == 'pointer':",
+            "        _, plane, at, held = message",
+            "        if at is not None:",
+            "            live.image('map', 2, 2, bytes([200, 30, 30, 255] * 4))",
+            "        live.log('off' if at is None else f'{plane} {at[0]:.2f} {at[1]:.2f}' + (' held' if held else ''))",
+            "    if message[0] == 'wheel':",
+            "        _, plane, at, notches = message",
+            "        live.log(f'wheel {plane} {at[0]:.2f} {at[1]:.2f} {notches:+.1f}')",
+        ],
+    );
+    if follows { program.follows_pointer() } else { program }
+}
+
+/// Polls until the last thing the program said is `line`, or a few seconds pass;
+/// what it said.
+fn until_said(session: &mut Session, line: &str) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline && session.said_by(0).last() != Some(&line) {
+        session.poll_programs();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    session.said_by(0).into_iter().map(String::from).collect()
+}
+
+fn pointer_at(x: f64, y: f64) -> stage_runtime::Action {
+    stage_runtime::Action::Pointer(stage_core::Point::new(Abs::inches(x), Abs::inches(y)))
+}
+
+#[test]
+fn a_program_that_follows_the_pointer_is_told_where_it_is_on_the_plane() {
+    // The figure is 6 x 3 inches at (1, 1) for ground 100..106 by 200..203, so
+    // an inch is a unit and the north edge is the top: (4, 2) on the page is
+    // (103, 202) on the plane. Then off the figure, which is said once. (Before
+    // the pointer has been anywhere it is off every plane, and the program is
+    // told that first.)
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    if pointing_deck().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(pointing_deck());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "pointer", true));
+    until_said(&mut session, "ready");
+    let before = draw(&session);
+
+    session.act(&pointer_at(4.0, 2.0));
+    let said = until_said(&mut session, "ground 103.00 202.00");
+    assert_eq!(said.last().map(String::as_str), Some("ground 103.00 202.00"), "{said:?}");
+    // and its answer, sent before it said so -- a new picture for the map it was
+    // asked about -- is on the slide
+    assert_ne!(
+        band(&before, 0, 360),
+        band(&draw(&session), 0, 360),
+        "the repainted map never arrived"
+    );
+
+    session.act(&pointer_at(12.0, 6.0));
+    let said = until_said(&mut session, "off");
+    assert_eq!(said.last().map(String::as_str), Some("off"), "{said:?}");
+
+    // Told when the answer changes, not once a frame: polling again with the
+    // pointer still says nothing new.
+    let before = session.said_by(0).len();
+    for _ in 0..20 {
+        session.poll_programs();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(session.said_by(0).len(), before, "{:?}", session.said_by(0));
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_program_that_did_not_ask_is_not_told_where_the_pointer_is() {
+    // Opt-in: a version-1 client blocked on its input for a shutdown must not be
+    // woken by the mouse.
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    if pointing_deck().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(pointing_deck());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "no-pointer", false));
+    until_said(&mut session, "ready");
+    session.act(&pointer_at(4.0, 2.0));
+    let said = until_said(&mut session, "ground 103.00 202.00");
+    assert!(
+        !said.iter().any(|s| s.starts_with("ground")),
+        "a program that did not ask was told: {said:?}"
+    );
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_figure_a_step_has_not_revealed_is_not_under_the_pointer() {
+    // Two maps in one place, each on a plane of its own, the second revealed by a step: before the
+    // step the program is told about the first, after it about the second.
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    let stacked = || {
+        Compiled::compile_slides(
+            &[slide(content![
+                place(Top + Left).at(inches(1.0), inches(1.0)).body(
+                    image("terrain.png")
+                        .width(inches(6.0))
+                        .plane("first", extent(100.0, 200.0, 106.0, 203.0)),
+                ),
+                place(Top + Left).at(inches(1.0), inches(1.0)).body(tag(
+                    "later",
+                    image("terrain.png")
+                        .width(inches(6.0))
+                        .plane("second", extent(100.0, 200.0, 106.0, 203.0)),
+                )),
+            ])
+            .step(show("later"))],
+            page(),
+            &assets(),
+            &request(),
+        )
+    };
+    if stacked().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(stacked());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "stacked", true));
+    until_said(&mut session, "ready");
+    session.act(&pointer_at(4.0, 2.0));
+    let said = until_said(&mut session, "first 103.00 202.00");
+    assert_eq!(said.last().map(String::as_str), Some("first 103.00 202.00"), "{said:?}");
+    session.act(&stage_runtime::Action::Advance);
+    for _ in 0..60 {
+        session.tick(std::time::Duration::from_millis(16));
+    }
+    let said = until_said(&mut session, "second 103.00 202.00");
+    assert_eq!(said.last().map(String::as_str), Some("second 103.00 202.00"), "{said:?}");
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_drag_on_a_claimed_plane_is_the_programs_and_the_slide_stays_still() {
+    // Pressing on the map and dragging right half an inch: the program is told the hand's place,
+    // held, and the camera has not moved. Then the button comes up (the next plain movement) and it
+    // is told the place without the hold.
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    if pointing_deck().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(pointing_deck());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "grab", true).grabs("ground"));
+    until_said(&mut session, "ready");
+    session.act(&pointer_at(4.0, 2.0));
+    until_said(&mut session, "ground 103.00 202.00");
+    let camera = format!("{:?}", session.camera());
+    session.act(&stage_runtime::Action::PanBy {
+        dx: Abs::inches(-0.5),
+        dy: Abs::ZERO,
+        at: Some(stage_core::Point::new(Abs::inches(4.5), Abs::inches(2.0))),
+    });
+    let said = until_said(&mut session, "ground 103.50 202.00 held");
+    assert_eq!(said.last().map(String::as_str), Some("ground 103.50 202.00 held"), "{said:?}");
+    assert_eq!(format!("{:?}", session.camera()), camera, "the slide moved under a claimed drag");
+    session.act(&pointer_at(4.5, 2.0));
+    let said = until_said(&mut session, "ground 103.50 202.00");
+    assert_eq!(said.last().map(String::as_str), Some("ground 103.50 202.00"), "{said:?}");
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_click_on_a_claimed_plane_is_told_as_a_press_and_a_release() {
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    if pointing_deck().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(pointing_deck());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "click", true).grabs("ground"));
+    until_said(&mut session, "ready");
+    session.act(&pointer_at(4.0, 2.0));
+    until_said(&mut session, "ground 103.00 202.00");
+    session.act(&stage_runtime::Action::Activate(stage_core::Point::new(
+        Abs::inches(4.0),
+        Abs::inches(2.0),
+    )));
+    // the press, then the release on the next poll
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let pressed = |s: &Session| s.said_by(0).contains(&"ground 103.00 202.00 held");
+    while std::time::Instant::now() < deadline
+        && !(pressed(&session) && session.said_by(0).last() == Some(&"ground 103.00 202.00"))
+    {
+        session.poll_programs();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let said: Vec<String> = session.said_by(0).into_iter().map(String::from).collect();
+    let n = said.len();
+    assert!(
+        n >= 2
+            && said[n - 2] == "ground 103.00 202.00 held"
+            && said[n - 1] == "ground 103.00 202.00",
+        "{said:?}"
+    );
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn shift_wheel_over_a_plane_a_program_claimed_is_told_to_it() {
+    let Some(python) = python() else {
+        stage_testkit::skip("no Python available");
+        return;
+    };
+    if pointing_deck().is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let mut session = Session::new(pointing_deck());
+    session.set_viewport(stage_core::Size::new(Abs::inches(16.0), Abs::inches(9.0)));
+    session.attach(reporter(python, "wheel", true).wheels("ground"));
+    until_said(&mut session, "ready");
+    let at = stage_core::Point::new(Abs::inches(4.0), Abs::inches(2.0));
+    session.act(&stage_runtime::Action::BlendBy { notches: -2.0, at });
+    let said = until_said(&mut session, "wheel ground 103.00 202.00 -2.0");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("wheel ground 103.00 202.00 -2.0"),
+        "{said:?}"
+    );
+    // off the figure, nothing: there is no plane there to tell
+    session.act(&stage_runtime::Action::BlendBy {
+        notches: 1.0,
+        at: stage_core::Point::new(Abs::inches(12.0), Abs::inches(8.0)),
+    });
+    for _ in 0..40 {
+        session.poll_programs();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!session.said_by(0).iter().any(|l| l.contains("+1.0")), "{:?}", session.said_by(0));
+    session.detach(std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn a_plot_laid_out_again_by_a_live_series_keeps_its_pictures() {
+    // A live series lays its region out again. The plot's picture must come
+    // back as the deck's handle for that file -- not as whichever figure the
+    // deck registered first, which is what a registry of its own made of it.
+    let mut compiled = compile(content![
+        place(Top + Left).at(inches(0.5), inches(0.5)).body(image("mars.jpg").width(inches(2.0))),
+        place(Top + Left).at(inches(4.0), inches(1.0)).body(live(
+            "map",
+            plot()
+                .size(inches(6.0), inches(4.0))
+                .x_range(0.0, 10.0)
+                .y_range(0.0, 10.0)
+                .series(line(&[[1.0, 1.0], [2.0, 2.0]]))
+                .image("terrain.png", extent(0.0, 0.0, 10.0, 10.0)),
+        )),
+    ]);
+    if compiled.is_empty() {
+        stage_testkit::skip("could not compile");
+        return;
+    }
+    let pictures = |c: &Compiled| {
+        let mut ids: Vec<u32> = c
+            .slide(0)
+            .expect("a slide")
+            .nodes()
+            .iter()
+            .filter_map(|n| match &n.kind {
+                stage_scene::NodeKind::Image(image) => Some(image.resource.get()),
+                _ => None,
+            })
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let before = pictures(&compiled);
+    assert_eq!(before.len(), 2, "the photograph and the plot's picture: {before:?}");
+    assert_ne!(before[0], before[1]);
+    assert!(
+        compiled
+            .set_live("map", &Value::Series(vec![[3.0, 3.0], [4.0, 5.0]]))
+            .expect("a live plot")
+    );
+    assert_eq!(pictures(&compiled), before, "the same two pictures, by the same handles");
+    let again = render(&compiled);
+    assert!(!again.pixels().is_empty());
+}
+
+#[test]
+fn a_region_laid_out_again_does_not_read_its_figures_again() {
+    // The size a figure was laid out at is remembered by the deck: a live
+    // series over a map must not reopen the map's file on every update. Proved
+    // by taking the file away after compiling -- the update still lays the
+    // picture out, at the size it had.
+    let dir = std::env::temp_dir().join(format!("stage-live-sizes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    std::fs::copy(assets().join("terrain.png"), dir.join("map.png")).expect("a copy");
+    let mut compiled = Compiled::compile_slides(
+        &[Slide::new(content![
+            place(Top + Left).at(inches(4.0), inches(1.0)).body(live(
+                "map",
+                plot()
+                    .size(inches(6.0), inches(4.0))
+                    .x_range(0.0, 10.0)
+                    .y_range(0.0, 10.0)
+                    .series(line(&[[1.0, 1.0]]))
+                    .image("map.png", extent(0.0, 0.0, 10.0, 10.0)),
+            ))
+        ])],
+        page(),
+        &dir,
+        &request(),
+    );
+    if compiled.is_empty() {
+        stage_testkit::skip("could not compile");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let images = |c: &Compiled| {
+        c.slide(0)
+            .expect("a slide")
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n.kind, stage_scene::NodeKind::Image(_)))
+            .count()
+    };
+    assert_eq!(images(&compiled), 1);
+    std::fs::remove_file(dir.join("map.png")).expect("the file taken away");
+    assert!(
+        compiled
+            .set_live("map", &Value::Series(vec![[2.0, 2.0], [3.0, 4.0]]))
+            .expect("a live plot")
+    );
+    assert_eq!(
+        images(&compiled),
+        1,
+        "the picture is still laid out, from what the deck remembered"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

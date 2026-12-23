@@ -667,6 +667,18 @@ pub struct Session {
     /// loop and printed, so by the time a presenter wants to know what a program
     /// said it has gone to a terminal behind the window.
     spoken: Vec<std::collections::VecDeque<String>>,
+    /// What the programs that follow the pointer were last told: the plane and
+    /// where on it, the plane empty and the place `None` when the pointer was
+    /// over no figure on one. `None` before anything has been told.
+    ///
+    /// Kept so that a program is told when the answer *changes* and not once a
+    /// frame: one that blocks on its input then sleeps while the mouse is still.
+    pointer_told: Option<(String, Option<[f64; 2]>, bool)>,
+    /// The plane whose drag a program claimed (`Program::grabs`), while the drag
+    /// lasts; and whether this drag's owner has been decided (by its first
+    /// movement: a drag belongs to what it began on).
+    grab: Option<String>,
+    grab_decided: bool,
 }
 
 impl Session {
@@ -768,6 +780,9 @@ impl Session {
             presenting,
             video_faults: std::collections::HashSet::new(),
             spoken: Vec::new(),
+            pointer_told: None,
+            grab: None,
+            grab_decided: false,
         };
         // A presentation bounds what it holds; an export does not (ADR-0014).
         session.deck.set_texture_budget(DEFAULT_TEXTURE_BUDGET);
@@ -862,7 +877,9 @@ impl Session {
         // would ask the wrong question — a blend is chosen by what it *is*
         // under, which is a different hit test from which window the hand is in.
         if let Action::BlendBy { notches, at } = action {
-            self.scrub_blend(*notches, *at);
+            if !self.scrub_blend(*notches, *at) {
+                self.wheel_claimed(*notches, *at);
+            }
             return;
         }
 
@@ -871,6 +888,8 @@ impl Session {
         // dragging. See `pan_run`.
         if !matches!(action, Action::PanBy { at: Some(_), .. }) {
             self.pan_run = None;
+            self.grab = None;
+            self.grab_decided = false;
         }
 
         // Where the hand is, when it is a drag that says so. `Pointer` is sent
@@ -888,6 +907,20 @@ impl Session {
                 self.dirty = true;
             }
             self.notice_the_hover();
+        }
+
+        // A drag that began on a figure whose plane a program claimed is the
+        // program's: it is told where the hand is, held, and the slide stays
+        // still (`tell_where_pointing`). Decided by the drag's first movement.
+        if let Action::PanBy { dx, dy, at: Some(at) } = action {
+            if !self.grab_decided {
+                self.grab_decided = true;
+                let before = Point::new(at.x + *dx, at.y + *dy);
+                self.grab = self.claimed_plane_at(before);
+            }
+            if self.grab.is_some() {
+                return;
+            }
         }
 
         // While a hand is holding something, the drag is moving *it* (§58b).
@@ -1199,6 +1232,10 @@ impl Session {
                 self.dirty = true;
             }
             Action::Quit => self.quitting = true,
+            Action::Activate(at) if self.click_claimed(*at) => {
+                // A click on a figure whose plane a program claimed is the program's: it
+                // has been told (`click_claimed`), and nothing on the slide follows it.
+            }
             Action::Activate(at) => {
                 // A click dismisses a standing measurement. Otherwise the last
                 // one hangs about over the slide, and there is no gesture for
@@ -1798,15 +1835,18 @@ impl Session {
     /// between notches makes a staircase rather than a dissolve. Compounded
     /// from where the last notch was *heading* rather than from where it has
     /// reached, so a fast spin and a slow one land in the same place.
-    fn scrub_blend(&mut self, notches: f64, at: Point) {
+    ///
+    /// Whether there was a blend there to take it: when there was not, the
+    /// notches may be a program's ([`Session::wheel_claimed`]).
+    fn scrub_blend(&mut self, notches: f64, at: Point) -> bool {
         let world = self.camera.world_at(at, self.viewport);
-        let Some(scene) = self.deck.slide(self.slide) else { return };
-        let Some(stack) = crate::blends::under(scene, world) else { return };
+        let Some(scene) = self.deck.slide(self.slide) else { return false };
+        let Some(stack) = crate::blends::under(scene, world) else { return false };
         // A blend of one layer has nowhere to go, and a blend of none is
         // already a diagnostic from layout. Either way the wheel should not
         // wake the frame loop up.
         if stack.len() < 2 {
-            return;
+            return true;
         }
         // Where it is *heading*, when nothing has scrubbed it yet: a notch
         // that lands during a step's own dissolve compounds from where the step
@@ -1818,11 +1858,12 @@ impl Session {
         };
         let to = crate::blends::scrubbed(from, notches, stack.top());
         if (to - from).abs() < 1e-9 {
-            return;
+            return true;
         }
         self.mixes.aim_from(&stack, resting, to);
         self.dissolve(&stack, to, true);
         self.dirty = true;
+        true
     }
 
     /// Where a blend is going: the end of a dissolve in flight, else what is
@@ -2930,6 +2971,93 @@ impl Session {
         self.spoken.push(std::collections::VecDeque::new());
     }
 
+    /// Tells the programs that asked where the pointer is on a plane, when that
+    /// has changed since they were last told ([`Message::Pointer`]).
+    ///
+    /// Asked once a frame, from [`Self::poll_programs`], rather than on each
+    /// movement of the mouse: the answer also changes when the camera moves under
+    /// a still pointer, or the slide changes, or a pane is zoomed, and one place
+    /// that asks the scene covers all of them. The question is the inspector's
+    /// (`plane_under`): the topmost figure under the pointer that declared a
+    /// plane, and where on it.
+    fn tell_where_pointing(&mut self) {
+        if !self.programs.iter().any(|child| child.program().follows_pointer) {
+            return;
+        }
+        let world = self.pointer.map(|at| self.camera.world_at(at, self.viewport));
+        let scene = self.deck.slide(self.slide);
+        let here = match (&self.grab, world, scene) {
+            // held: on the claimed plane wherever the hand goes (an extent calibrates, it does not bound)
+            (Some(plane), Some(world), Some(scene)) => plane_point(scene, world, plane)
+                .map_or((String::new(), None, false), |at| {
+                    (plane.clone(), Some([at.x, at.y]), true)
+                }),
+            _ => (!self.pointer_away)
+                .then_some(world)
+                .flatten()
+                .zip(scene)
+                .and_then(|(world, scene)| plane_under(scene, world))
+                .map_or((String::new(), None, false), |(plane, at)| {
+                    (plane, Some([at.x, at.y]), false)
+                }),
+        };
+        if self.pointer_told.as_ref() == Some(&here) {
+            return;
+        }
+        let message = Message::Pointer { plane: here.0.clone(), at: here.1, held: here.2 };
+        for child in self.programs.iter_mut().filter(|child| child.program().follows_pointer) {
+            child.send(&message);
+        }
+        self.pointer_told = Some(here);
+    }
+
+    /// Shift-wheel notches that no blend took, over a figure on a plane whose
+    /// wheel a program claimed (`Program::wheels`): told to the programs that
+    /// claimed it, with where the pointer is on the plane. Nothing otherwise.
+    fn wheel_claimed(&mut self, notches: f64, at: Point) {
+        let world = self.camera.world_at(at, self.viewport);
+        let Some((plane, place)) =
+            self.deck.slide(self.slide).and_then(|scene| plane_under(scene, world))
+        else {
+            return;
+        };
+        let message = Message::Wheel { plane: plane.clone(), at: [place.x, place.y], notches };
+        for child in
+            self.programs.iter_mut().filter(|child| child.program().wheels.contains(&plane))
+        {
+            child.send(&message);
+        }
+    }
+
+    /// A click on a figure whose plane a program claimed (`Program::grabs`): the
+    /// programs that follow the pointer are told the place with `held` set at
+    /// once, and since `pointer_told` then says held, the next frame tells them
+    /// the hand has let go -- a press and a release, as a drag's would be. False
+    /// (and nobody told) for a click anywhere else.
+    fn click_claimed(&mut self, at: Point) -> bool {
+        let Some(plane) = self.claimed_plane_at(at) else { return false };
+        let world = self.camera.world_at(at, self.viewport);
+        let Some(place) =
+            self.deck.slide(self.slide).and_then(|scene| plane_point(scene, world, &plane))
+        else {
+            return false;
+        };
+        let message =
+            Message::Pointer { plane: plane.clone(), at: Some([place.x, place.y]), held: true };
+        for child in self.programs.iter_mut().filter(|child| child.program().follows_pointer) {
+            child.send(&message);
+        }
+        self.pointer_told = Some((plane, Some([place.x, place.y]), true));
+        true
+    }
+
+    /// The plane under a viewport point whose drags a program has claimed.
+    fn claimed_plane_at(&self, at: Point) -> Option<String> {
+        let world = self.camera.world_at(at, self.viewport);
+        let (plane, _) = plane_under(self.deck.slide(self.slide)?, world)?;
+        self.programs.iter().any(|child| child.program().grabs.contains(&plane)).then_some(plane)
+    }
+
     /// How many external programs are attached.
     pub fn programs(&self) -> usize {
         self.programs.len()
@@ -2966,6 +3094,7 @@ impl Session {
         if self.programs.is_empty() {
             return false;
         }
+        self.tell_where_pointing();
 
         // Which program said each thing, so the overlay can put a program's own
         // words under its own line (§58).
@@ -4954,7 +5083,7 @@ impl Session {
         // which plane the figure is on and over what extent; only this can say
         // where the mouse is on it.
         if let Some((plane, at)) = plane_under(scene, world) {
-            lines.push(format!("  pointer at {} on {plane}", place_on_plane(at)));
+            lines.push(format!("  pointer at {} on <{plane}>", place_on_plane(at)));
         }
 
         Some(crate::debug::name_fonts(&self.deck, &lines))
@@ -5074,6 +5203,26 @@ impl Session {
     /// of a plot joined to another (§25). Whether or not its twins are drawn.
     pub fn wants_crosshair(&self) -> bool {
         self.hover().is_some()
+    }
+
+    /// Whether the system pointer should be hidden: under the light (§18b),
+    /// which is the pointing then, or over the plotting area of a plot whose
+    /// pointer the slide draws (`Plot::pointer_drawn`), where a live program
+    /// marks the place its own way.
+    pub fn hides_pointer(&self) -> bool {
+        if self.spotlight.is_on() {
+            return true;
+        }
+        if self.pointer_away {
+            return false;
+        }
+        let Some(at) = self.pointer else { return false };
+        let plots = crate::plots::windows(&self.deck, self.slide);
+        if !plots.iter().any(|plot| plot.pointer_drawn) {
+            return false;
+        }
+        let Some(scene) = self.deck.slide(self.slide) else { return false };
+        crate::plots::over_drawn_pointer(scene, &plots, self.camera.world_at(at, self.viewport))
     }
 
     /// What the system's crosshair pointer looks like, as the window reads it
@@ -7446,7 +7595,8 @@ pub fn run(deck: Compiled, options: &Options) -> stage_platform::Result<LeftAt> 
         // No arrow in the middle of the spotlight: the light is the pointing
         // (§18b). Everywhere else the arrow is, fullscreen or not. The window
         // acts only when this changes.
-        window.hide_pointer(session.spotlight().is_on());
+        // Nor over a plot whose pointer a live program draws.
+        window.hide_pointer(session.hides_pointer());
         // A crosshair over a plot looked into with others, matched by a cross
         // on each of them (§25). Under the light the pointer is hidden anyway.
         window.crosshair_pointer(session.wants_crosshair() && !session.spotlight().is_on());
@@ -8174,6 +8324,10 @@ impl Session {
 
 /// The topmost figure under a world point that is on a plane, and where on it.
 ///
+/// The plane's name is the bare name the deck wrote (`ground`, not `<ground>`):
+/// it goes to programs as well as into the inspector, and a program matches it
+/// against the name it was given.
+///
 /// Draw order decides, latest first, which is the same rule everything else
 /// that answers "what is under the pointer?" uses: the thing a presenter sees
 /// there is the thing drawn last.
@@ -8188,14 +8342,47 @@ fn plane_under(
     scene: &stage_scene::Scene,
     world: Point,
 ) -> Option<(String, stage_core::PlanePoint)> {
-    scene.nodes().iter().rev().filter(|node| !node.is_hidden()).find_map(|node| {
+    // Hidden is hidden all the way up: a figure inside a group a step has not revealed yet is not
+    // under the pointer, however it is configured itself. Found when a slide stacked one picture per
+    // step, each on a plane of its own, and the topmost -- still hidden -- answered for all of them.
+    let shown =
+        |id| !scene.ancestors(id).into_iter().any(|a| scene.get(a).is_some_and(|n| n.is_hidden()));
+    // And clipped is not there: a picture in a plot that has been looked into runs past the plot's
+    // frame, and its hidden part may lie over another plot on the same plane -- which answered for
+    // that one, so pointing at one of two zoomed maps told a program a place on the other.
+    scene.nodes().iter().rev().filter(|node| !node.is_hidden() && shown(node.id)).find_map(|node| {
         let plane = node.plane.as_ref()?;
         let local = scene.world_transform(node.id).invert()?.apply(world);
         let inside = local.x >= Abs::ZERO
             && local.y >= Abs::ZERO
             && local.x <= plane.size.width
-            && local.y <= plane.size.height;
-        inside.then(|| (plane.name.to_string(), plane.plane(local)))
+            && local.y <= plane.size.height
+            && !scene.clipped_out(node.id, world);
+        inside.then(|| (plane.name.as_str().to_string(), plane.plane(local)))
+    })
+}
+
+/// Where a world point is on a named plane, over the topmost shown figure that declared it, whether or
+/// not the point is over the figure: an extent calibrates and does not bound (§19b). For a drag a
+/// program has claimed, which keeps telling it where the hand is after the hand has left the picture.
+///
+/// The figure under the point, shown and not clipped away, when one of them is: several figures may
+/// declare one plane, and the topmost need not be the one the hand is over.
+fn plane_point(
+    scene: &stage_scene::Scene,
+    world: Point,
+    name: &str,
+) -> Option<stage_core::PlanePoint> {
+    if let Some((plane, at)) = plane_under(scene, world).filter(|(plane, _)| plane == name) {
+        let _ = plane;
+        return Some(at);
+    }
+    let shown =
+        |id| !scene.ancestors(id).into_iter().any(|a| scene.get(a).is_some_and(|n| n.is_hidden()));
+    scene.nodes().iter().rev().filter(|node| !node.is_hidden() && shown(node.id)).find_map(|node| {
+        let plane = node.plane.as_ref().filter(|p| p.name.as_str() == name)?;
+        let local = scene.world_transform(node.id).invert()?.apply(world);
+        Some(plane.plane(local))
     })
 }
 

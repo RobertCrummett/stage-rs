@@ -142,6 +142,44 @@ pub enum Message {
     Tick(f64),
     /// Stop. Runtime to child.
     Shutdown,
+    /// Where the pointer is on a plane (§19b). Runtime to child, and only to a
+    /// program that asked for it ([`crate::Program::follows_pointer`]).
+    ///
+    /// Sent when the answer changes -- the pointer moved, the camera moved under
+    /// a still pointer, the slide changed -- and not otherwise, so a program can
+    /// block on its input and wake only when there is something to do. `at` is in
+    /// the plane's own units, from the topmost figure under the pointer that
+    /// declared one, which is the same question the inspector answers. `None`
+    /// means it is over no such figure any more, and `plane` is then empty.
+    /// `held` is true while a drag that began on a figure whose plane the
+    /// program claimed ([`crate::Program::grabs`]) is in progress: the hand is
+    /// holding the picture, and the slide is not panned under it.
+    ///
+    /// Opt-in rather than a protocol version: a program that did not ask is
+    /// never sent one, so every client written for version 1 is unaffected. The
+    /// frame type byte is new and the ones before it are unchanged.
+    Pointer {
+        /// The plane's name, as the deck wrote it.
+        plane: String,
+        /// Where on it, or `None` when the pointer has left every figure on one.
+        at: Option<[f64; 2]>,
+        /// Whether a drag the program claimed is holding it.
+        held: bool,
+    },
+    /// **Runtime → child.** Shift-wheel notches over a figure on a plane whose
+    /// wheel the program claimed ([`crate::Program::wheels`]), where nothing on
+    /// the slide wanted them (a blend under the pointer still takes them, §19c):
+    /// for a setting a presenter turns by hand over a live picture -- the size
+    /// of a window, a threshold. Positive away from the presenter, as the
+    /// wheel's own. Opt-in, like [`Message::Pointer`].
+    Wheel {
+        /// The plane's name, as the deck wrote it.
+        plane: String,
+        /// Where the pointer is on it.
+        at: [f64; 2],
+        /// How many notches; a touchpad's are fractions.
+        notches: f64,
+    },
 }
 
 /// Frame type bytes. Stable: a change here is a protocol version.
@@ -155,6 +193,8 @@ mod kind {
     pub(super) const HELLO: u8 = 7;
     pub(super) const TICK: u8 = 8;
     pub(super) const SHUTDOWN: u8 = 9;
+    pub(super) const POINTER: u8 = 10;
+    pub(super) const WHEEL: u8 = 11;
 }
 
 /// What can be wrong with a frame.
@@ -296,6 +336,21 @@ pub fn encode(message: &Message) -> Vec<u8> {
         Message::Shutdown => {
             body.push(kind::SHUTDOWN);
             put_str(&mut body, "");
+        }
+        Message::Pointer { plane, at, held } => {
+            body.push(kind::POINTER);
+            put_str(&mut body, plane);
+            body.push(u8::from(at.is_some()) | (u8::from(*held) << 1));
+            let [x, y] = at.unwrap_or([0.0, 0.0]);
+            body.extend_from_slice(&x.to_le_bytes());
+            body.extend_from_slice(&y.to_le_bytes());
+        }
+        Message::Wheel { plane, at, notches } => {
+            body.push(kind::WHEEL);
+            put_str(&mut body, plane);
+            for v in [at[0], at[1], *notches] {
+                body.extend_from_slice(&v.to_le_bytes());
+            }
         }
     }
 
@@ -495,6 +550,22 @@ fn decode_body(body: &[u8]) -> Result<Message, Error> {
         }
         kind::TICK => Ok(Message::Tick(reader.f64("the time")?)),
         kind::SHUTDOWN => Ok(Message::Shutdown),
+        kind::POINTER => {
+            let flags = reader.u8("whether the pointer is on the plane")?;
+            let x = reader.f64("the pointer's x")?;
+            let y = reader.f64("the pointer's y")?;
+            Ok(Message::Pointer {
+                plane: target,
+                at: (flags & 1 != 0).then_some([x, y]),
+                held: flags & 2 != 0,
+            })
+        }
+        kind::WHEEL => {
+            let x = reader.f64("the pointer's x")?;
+            let y = reader.f64("the pointer's y")?;
+            let notches = reader.f64("the notches")?;
+            Ok(Message::Wheel { plane: target, at: [x, y], notches })
+        }
         other => Err(Error::UnknownKind(other)),
     }
 }
@@ -597,6 +668,34 @@ mod tests {
         });
         round_trip(&Message::Tick(1.5));
         round_trip(&Message::Shutdown);
+        round_trip(&Message::Pointer {
+            plane: "south".into(),
+            at: Some([409.25, 3074.5]),
+            held: false,
+        });
+        round_trip(&Message::Pointer { plane: "spin-1".into(), at: Some([0.25, 0.5]), held: true });
+        round_trip(&Message::Pointer { plane: String::new(), at: None, held: false });
+        round_trip(&Message::Wheel { plane: "ground".into(), at: [409.25, 3074.5], notches: -1.0 });
+        round_trip(&Message::Wheel { plane: "ground".into(), at: [0.0, 0.0], notches: 0.375 });
+    }
+
+    #[test]
+    fn a_pointer_off_every_plane_carries_no_place() {
+        // The flag, not the coordinates, says whether there is a place: zeros
+        // are a perfectly good place on a plane whose origin is on the map.
+        let on = encode(&Message::Pointer { plane: "p".into(), at: Some([0.0, 0.0]), held: false });
+        let mut decoder = Decoder::new();
+        decoder.feed(&on);
+        assert_eq!(
+            decoder.next_message(),
+            Some(Ok(Message::Pointer { plane: "p".into(), at: Some([0.0, 0.0]), held: false }))
+        );
+        let off = encode(&Message::Pointer { plane: String::new(), at: None, held: false });
+        decoder.feed(&off);
+        assert_eq!(
+            decoder.next_message(),
+            Some(Ok(Message::Pointer { plane: String::new(), at: None, held: false }))
+        );
     }
 
     #[test]

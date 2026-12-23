@@ -504,6 +504,45 @@ and it is what both `log` and an author's `op("geo")` are built from. Like
 `Tagged` and `Alphabet` it is transparent to geometry: it changes what is around
 it and moves nothing.
 
+## Quoted prose is set in the text's font
+
+What an author puts in quotation marks, `x = 2.31 " ppm"`, is prose, and is a
+`MathNode::Text` rather than a row of symbols. Layout sets it in the font of
+the text around the equation when it is given one
+(`Context::with_text_font`, which `document.rs` supplies from the equation's
+own style), as Typst does: a word in an equation is the word in the sentence
+beside it, so in an Arial deck `"depth vs. time"` reads as Arial while the
+operators, numbers and radicals stay the maths font's. Without a text font it is
+set upright in the maths font, which is what a quotation always was here.
+
+Either way it is **one ordinary atom**. As a row of symbols each character took
+its own class, so the hyphen in `"no β-rays"` was spaced as a minus sign (with
+a gap either side) and a two-letter quotation was spaced as a subformula; both
+were found on a talk's slides. The characters are placed at the text font's
+advances and drawn as `Content::Prose` glyphs, which the lowering draws from the
+text font and, on the export path, marks with their characters and the text
+font's chain index so an exported equation's words are still text. Not shaped:
+no kerning and no ligatures, since an equation's words are a few letters and a
+shaper would be a second text engine inside this one.
+
+`slash` (an alias) is for a fraction written on the line: `sqrt(1
+slash 6)` sets 1/6 on its side, where `1/6` is a fraction.
+
+Two more from Typst, for tables of equations. `display(x)` (`MathNode::Display`)
+sets its content in display style wherever it is: a `mat` cell is otherwise set
+a level down, as TeX sets it, which makes a column of fractions small. And a
+backslash before a character that is not a space is that character and nothing
+more: `\(` is a parenthesis that opens no group, so `lr(\(, size: 240%)` is one
+tall bracket standing alone -- a column of brackets in a table whose fractions
+are centred between them. Together they let `mat(...)` with no brackets align
+three equations part by part.
+
+**Still open:** a group of digits is a row and so is spaced as a subformula
+(`MathNode::class` gives a row of more than one `Inner`), which puts a thin space
+between `100` and a following `%` or letter. The fix is to class a digit group
+`Ord`; it moves every reference image with a multi-digit number beside a
+letter, so it is left for a pass that looks at each of them.
+
 ## Reading the notation
 
 `stage_math::parse` turns the string a deck writes into the tree above. The

@@ -110,12 +110,17 @@ pub struct Face<'a> {
 /// same outlines and carries no such claim.
 ///
 /// `font` carries the identity a cache keys on as well as the outlines; see
-/// [`Face`].
+/// [`Face`]. `prose` is the text font quoted prose was laid out in
+/// (`stage_math::Context::with_text_font`), whose `id` is its index in the
+/// chain; `None` where there was none, and then the layout made no prose
+/// glyphs to draw.
+#[allow(clippy::too_many_arguments)]
 pub fn lower(
     scene: &mut Scene,
     parent: Option<stage_core::NodeId>,
     laid: &MathBox,
     font: Face<'_>,
+    prose: Option<Face<'_>>,
     origin: Point,
     color: Color,
     speech: Option<Speech<'_>>,
@@ -227,6 +232,60 @@ pub fn lower(
                     // character: `speech` is optional and only the export path
                     // supplies it.
                     None if is_blank(font, *glyph) => stats.blanks += 1,
+                    None => stats.outlines_missing += 1,
+                }
+            }
+            Content::Prose { glyph, size, ch } => {
+                // A character of quoted prose, in the text's font: drawn as
+                // the maths glyphs are, and saying what it is on the export
+                // path in the same way, with the text font's own index.
+                let Some(Face { font: face, id }) = prose else {
+                    stats.outlines_missing += 1;
+                    continue;
+                };
+                match face.outline(*glyph) {
+                    Some(path) => {
+                        let index = speech.and_then(|_| u16::try_from(id).ok());
+                        let holder = match index {
+                            Some(_) => {
+                                let g = scene.add_group(Some(group));
+                                scene
+                                    .set_transform(g, Transform::translate(Abs::pt(x), Abs::pt(y)));
+                                g
+                            }
+                            None => group,
+                        };
+                        let node = scene.add_shape(
+                            Some(holder),
+                            Shape::filled(path, Paint::solid(color)).from_glyph(id, glyph.0),
+                        );
+                        scene.set_transform(
+                            node,
+                            match index {
+                                Some(_) => Transform::uniform_scale(face.scale(*size)),
+                                None => Transform::translate(Abs::pt(x), Abs::pt(y))
+                                    .pre_concat(Transform::uniform_scale(face.scale(*size))),
+                            },
+                        );
+                        if let Some(index) = index {
+                            scene.set_text(
+                                holder,
+                                stage_scene::TextRun {
+                                    text: ch.to_string(),
+                                    font: index,
+                                    size: *size,
+                                    fill: color,
+                                    glyphs: vec![stage_scene::PlacedGlyph {
+                                        glyph: glyph.0,
+                                        x: 0.0,
+                                        cluster: 0,
+                                    }],
+                                },
+                            );
+                        }
+                        stats.glyphs += 1;
+                    }
+                    None if is_blank(face, *glyph) => stats.blanks += 1,
                     None => stats.outlines_missing += 1,
                 }
             }

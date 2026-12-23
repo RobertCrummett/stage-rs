@@ -1805,3 +1805,38 @@ fn a_vphantom_lines_up_the_rows_of_a_vector_with_a_matrix_beside_it() {
         assert!((height - matrix_height).abs() < 1e-9, "{height} against {matrix_height}");
     });
 }
+
+#[test]
+fn quoted_prose_is_set_in_the_text_font_as_one_word() {
+    // Given a text font, a quotation's characters are that font's glyphs, side
+    // by side at their advances, and the whole is one ordinary atom: the hyphen
+    // in "well-posed" is not spaced as a minus sign. The maths font stands in
+    // for the text font here -- what is tested is where the glyphs come from
+    // and how they are spaced, not what they look like.
+    let path = stage_testkit::required("assets/fonts/NewCMMath-Regular.otf");
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let font = Font::parse(&data).expect("math font");
+    let math = MathTable::parse(font.directory()).expect("MATH table");
+    let words = "well-posed";
+    let ctx = Context::new(&font, &math, 20.0).with_text_font(&font);
+    let laid = ctx.layout(&MathNode::Text(words.into()), Style::DISPLAY);
+    let prose: Vec<_> = pieces(&laid)
+        .into_iter()
+        .filter(|(_, _, b)| matches!(b.content, Content::Prose { .. }))
+        .collect();
+    assert_eq!(prose.len(), words.chars().count(), "one glyph a character");
+    let advances: f64 = prose.iter().map(|(_, _, b)| b.width).sum();
+    assert!(
+        (laid.width - advances).abs() < 1e-9,
+        "nothing between the letters but their advances: {} against {advances}",
+        laid.width
+    );
+    assert_eq!(laid.class, Class::Ord, "one ordinary atom");
+
+    // Without a text font, as quotations always were: the maths font's glyphs.
+    let plain =
+        Context::new(&font, &math, 20.0).layout(&MathNode::Text("ppm".into()), Style::DISPLAY);
+    let plain = pieces(&plain);
+    assert!(plain.iter().all(|(_, _, b)| !matches!(b.content, Content::Prose { .. })));
+    assert!(plain.iter().any(|(_, _, b)| matches!(b.content, Content::Glyph { .. })));
+}

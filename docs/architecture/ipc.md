@@ -157,6 +157,45 @@ Runtime to child:
 |---|---|
 | `Hello` | the protocol version and every name the deck offers |
 | `Shutdown` | stop |
+| `Pointer` | where the pointer is on a plane (§19b), to a program that asked |
+| `Wheel` | shift-wheel notches over a plane whose wheel the program claimed |
+
+**`Pointer` is opt-in, per program, and not a protocol version.** A deck asks for
+it when it starts the program -- `Program::new(..).follows_pointer()` -- and only
+that program is ever sent one, so every version-1 client is unaffected; the frame
+type byte (10) is new and the ones before it are unchanged. It carries the plane's
+bare name (in the frame's name field) and, after a flag byte, two `f64`s in the
+plane's own units; the flag is zero and the name empty when the pointer has left
+every figure on a plane. The answer is the inspector's (`plane_under`: the topmost
+figure under the pointer that declared a plane), asked once a frame from
+`Session::poll_programs` and **sent only when it changes** -- the pointer moved, or
+the camera, a pane or the slide moved under a still one -- so a program can block
+on its input and sleep while the mouse is still. It exists for a program that
+answers a question about the place a presenter is pointing at by repainting a
+live figure (a computation over a map, say, which paints from
+the pointer outward and abandons a pass when a newer position arrives). Tested in
+`crates/runtime/tests/live.rs` (told where, over a map inside a live region, and
+its repainted map lands; not told when it did not ask) and the protocol's own
+round trip. The Python client returns it from `read_message()` as
+`("pointer", plane, (x, y), held)` or `("pointer", "", None, False)`.
+
+Three refinements came from using it in a talk. **A
+drag or a click can be the program's** (`Program::grabs(plane)`): a drag that
+begins on a figure on that plane is told with `held` set and does not pan the
+slide, and a click there is told as one `held` message and then one without. **A
+picture clipped away is not under the pointer**: in a plot that has been looked
+into, an underlay runs far past the plot's frame, and before
+`Scene::clipped_out` its hidden part, lying over a second plot on the same
+plane, answered for that plot -- pointing at one of two zoomed maps told the
+program a place on the other. **And `Wheel` (type byte 11)**: shift-wheel over a
+figure on a plane the program claimed (`Program::wheels(plane)`), when no blend
+under the pointer wants it (§19c keeps shift-wheel for blends first), carries the
+plane's name and three `f64`s -- where on the plane, and the notches, positive
+away from the presenter. For a setting turned by hand over a live picture, such
+as a window size. A plot whose pointer such a program draws says so
+(`Plot::pointer_drawn`), and has no crosshair over it and no cross on it (§25),
+with the system pointer hidden there. Tested in `crates/runtime/tests/live.rs`
+and `crosshair.rs`; the Python client returns `("wheel", plane, (x, y), notches)`.
 
 **`Tick` is reserved and sent by nothing.** It carries seconds since the child
 started, it is encoded and decoded so that the two ends agree what the frame

@@ -1337,6 +1337,20 @@ impl Scene {
         }
     }
 
+    /// Whether a point in root space is outside the clip in force on a node:
+    /// its own and every ancestor's, each by its control bounds in world space,
+    /// as [`Scene::hit_test_bounds`] has them. What is clipped away there is
+    /// not on screen, and so not there to be pointed at -- a picture in a plot
+    /// that has been looked into runs far past the plot's frame, and its
+    /// hidden part may lie over another plot entirely.
+    pub fn clipped_out(&self, id: NodeId, point: Point) -> bool {
+        std::iter::once(id).chain(self.ancestors(id)).any(|a| {
+            let Some(path) = self.get(a).and_then(|node| node.clip.as_ref()) else { return false };
+            let local = path.control_bounds();
+            local.is_empty() || !self.world_transform(a).apply_rect(local).contains(point)
+        })
+    }
+
     /// The chain of ancestors from a node up to its root, nearest first.
     pub fn ancestors(&self, id: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
@@ -1489,3 +1503,37 @@ fn shape_bounds(shape: &Shape) -> Rect {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod clipped_out_tests {
+    use super::*;
+
+    #[test]
+    fn a_point_outside_an_ancestors_clip_is_clipped_out() {
+        // A window an inch square at (1, 1), and a picture in it four inches
+        // wide: the picture's part outside the window is not on screen.
+        let mut scene = Scene::new();
+        let window = scene.add_group(None);
+        scene.set_transform(window, Transform::translate(Abs::inches(1.0), Abs::inches(1.0)));
+        scene.set_clip(
+            window,
+            Path::rect(Rect::from_origin_size(
+                Point::ZERO,
+                Size::new(Abs::inches(1.0), Abs::inches(1.0)),
+            )),
+        );
+        let picture = scene.add_group(Some(window));
+        let at = |x: f64, y: f64| Point::new(Abs::inches(x), Abs::inches(y));
+        assert!(!scene.clipped_out(picture, at(1.5, 1.5)), "inside the window");
+        assert!(
+            scene.clipped_out(picture, at(3.5, 1.5)),
+            "past its edge, where the picture still is"
+        );
+        assert!(!scene.clipped_out(window, at(1.5, 1.5)));
+        let free = scene.add_group(None);
+        assert!(
+            !scene.clipped_out(free, at(30.0, 30.0)),
+            "nothing clips a node with no clip above it"
+        );
+    }
+}

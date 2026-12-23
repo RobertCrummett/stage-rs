@@ -489,7 +489,26 @@ impl PlotBuilder {
     /// the figure edge to edge.
     #[must_use]
     pub fn image(mut self, path: impl Into<String>, extent: stage_core::Extent) -> Self {
-        self.plot.images.push(stage_doc::Underlay { path: path.into(), extent });
+        self.plot.images.push(stage_doc::Underlay { path: path.into(), extent, plane: None });
+        self
+    }
+
+    /// [`Self::image`], the figure declaring that it depicts `plane` over
+    /// `extent` (§19b): the pointer over it is then somewhere on that plane, as
+    /// over any figure that declared one -- which a program that follows the
+    /// pointer is told, however far the plot has been looked into.
+    #[must_use]
+    pub fn image_on(
+        mut self,
+        path: impl Into<String>,
+        extent: stage_core::Extent,
+        plane: impl Into<String>,
+    ) -> Self {
+        self.plot.images.push(stage_doc::Underlay {
+            path: path.into(),
+            extent,
+            plane: Some(plane.into()),
+        });
         self
     }
 
@@ -501,6 +520,17 @@ impl PlotBuilder {
     #[must_use]
     pub fn link(mut self, link: impl Into<String>) -> Self {
         self.plot.link = Some(link.into());
+        self
+    }
+
+    /// Says the pointer over this plot is drawn by the slide: a live program
+    /// following it marks the place its own way (a window round it, say). The
+    /// system pointer is hidden over the plotting area, and no crosshair or
+    /// cross is drawn for it here or on the plots it is linked to; they still
+    /// zoom together.
+    #[must_use]
+    pub fn pointer_drawn(mut self) -> Self {
+        self.plot.pointer_drawn = true;
         self
     }
 
@@ -724,6 +754,14 @@ impl SeriesBuilder {
     #[must_use]
     pub fn marker_grows(mut self, power: f64) -> Self {
         self.series.marker_growth = power;
+        self
+    }
+
+    /// Makes this the series a live series sent to the plot's region fills,
+    /// rather than the first: so it can be drawn last, over the others.
+    #[must_use]
+    pub fn live(mut self) -> Self {
+        self.series.live = true;
         self
     }
 

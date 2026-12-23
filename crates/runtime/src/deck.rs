@@ -133,6 +133,12 @@ pub struct Compiled {
     /// region at higher resolution (ADR-0014). The cache holds pixels; only
     /// this holds the path they came from.
     resources: Resources,
+    /// Each figure's size in pixels and its resolution, as its header said when
+    /// the deck was laid out: what a region laid out again asks of its figures.
+    /// Without it a live series moving a line over a map read the map's file
+    /// from disk again on every movement of the mouse -- tens of megabytes for
+    /// two numbers -- and a long drag outran the frame loop.
+    sizes: std::collections::BTreeMap<String, (Size, Option<f64>)>,
     /// The live regions the deck declared (§23, §24).
     pub live: Vec<Slot>,
     /// The page numbers the deck asked for, per slide.
@@ -538,6 +544,7 @@ impl Compiled {
                 .map(|(path, _)| path.clone())
                 .collect(),
             resources: assets.resources,
+            sizes: assets.sizes,
             background: loader,
             pending: deferred_ids,
             budget: usize::MAX,
@@ -889,10 +896,17 @@ impl Compiled {
             };
             let Some(scene) = self.slides.get_mut(slide) else { continue };
             let content = Content::from(value);
-            let mut assets = FileAssets::new(root.clone());
-            let Some(diagnostics) = with_faces(&self.faces, |fonts| {
+            let mut assets = FileAssets::with_cache(
+                root.clone(),
+                std::mem::take(&mut self.resources),
+                std::mem::take(&mut self.sizes),
+            );
+            let laid = with_faces(&self.faces, |fonts| {
                 relay_out(scene, &slot, &content, &page_config, fonts, &mut assets).diagnostics
-            }) else {
+            });
+            self.resources = std::mem::take(&mut assets.resources);
+            self.sizes = std::mem::take(&mut assets.sizes);
+            let Some(diagnostics) = laid else {
                 return;
             };
             laid_out = true;
@@ -1142,12 +1156,38 @@ impl Compiled {
 
                 let page = self.page.clone();
                 let root = self.root.clone();
-                let mut assets = FileAssets::new(root);
-                let Some(relaid) = with_faces(&self.faces, |fonts| {
+                let known = self.resources.len() as u32;
+                let mut assets = FileAssets::with_cache(
+                    root.clone(),
+                    std::mem::take(&mut self.resources),
+                    std::mem::take(&mut self.sizes),
+                );
+                let relaid = with_faces(&self.faces, |fonts| {
                     relay_out(scene, &slot, &content, &page, fonts, &mut assets)
-                }) else {
+                });
+                self.resources = std::mem::take(&mut assets.resources);
+                self.sizes = std::mem::take(&mut assets.sizes);
+                let Some(relaid) = relaid else {
                     return Err("no font is loaded, so nothing can be set".into());
                 };
+                // A figure the region names that nothing else did is new to the
+                // registry, and to the textures: read it now. Only those: the
+                // deck's own deferred figures are read where they always are.
+                let missing: Vec<_> = self
+                    .textures
+                    .missing(&self.resources, &root)
+                    .into_iter()
+                    .filter(|(id, _)| id.get() > known)
+                    .collect();
+                if !missing.is_empty() {
+                    let loader = stage_render::Loader::new(0);
+                    for (id, path) in missing {
+                        loader.request(id, path, self.textures.max_dimension());
+                    }
+                    for loaded in loader.wait() {
+                        let _ = self.textures.absorb(loaded);
+                    }
+                }
                 // A plot under the region is a new node now, so the record of
                 // how to draw it again has to follow it. In the old ones' place
                 // in the list, because a plot with no name is known by where it
@@ -1429,6 +1469,26 @@ struct FileAssets {
 }
 
 impl FileAssets {
+    /// One that registers into the deck's own registry, for a region laid out
+    /// again after the deck was compiled: its figures must come back as the
+    /// handles the deck already holds. A registry of its own numbers from one
+    /// again, and a plot's pictures came back as the deck's *first* pictures --
+    /// a talk's maps turned into its title slide's background the first time a
+    /// live series moved a line over them.
+    fn with_resources(root: PathBuf, resources: Resources) -> Self {
+        Self { resources, ..Self::new(root) }
+    }
+
+    /// The deck's registry and the sizes it already knows, for a region laid
+    /// out again: no figure the deck has measured is read from disk again.
+    fn with_cache(
+        root: PathBuf,
+        resources: Resources,
+        sizes: std::collections::BTreeMap<String, (Size, Option<f64>)>,
+    ) -> Self {
+        Self { sizes, ..Self::with_resources(root, resources) }
+    }
+
     fn new(root: PathBuf) -> Self {
         Self {
             root,

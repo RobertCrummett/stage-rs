@@ -182,6 +182,16 @@ pub struct Program {
     pub directory: Option<PathBuf>,
     /// What to do when it stops on its own.
     pub restart: Restart,
+    /// Whether it is told where the pointer is ([`Message::Pointer`]).
+    ///
+    /// Asked for by the deck, per program, because only a program written to
+    /// read it should be sent it: a version-1 client that blocks on its input
+    /// for a `Shutdown` would otherwise be woken by every movement of the mouse.
+    pub follows_pointer: bool,
+    /// Planes whose drags are the program's ([`Self::grabs`]).
+    pub grabs: Vec<String>,
+    /// Planes whose shift-wheel is the program's ([`Self::wheels`]).
+    pub wheels: Vec<String>,
 }
 
 impl Program {
@@ -192,7 +202,45 @@ impl Program {
             args: Vec::new(),
             directory: None,
             restart: Restart::default(),
+            follows_pointer: false,
+            grabs: Vec::new(),
+            wheels: Vec::new(),
         }
+    }
+
+    /// Asks for [`Message::Pointer`]: where the pointer is on a plane, whenever
+    /// that changes. For a program that answers a question about the place a
+    /// presenter is pointing at.
+    #[must_use]
+    pub fn follows_pointer(mut self) -> Self {
+        self.follows_pointer = true;
+        self
+    }
+
+    /// Claims the drags that begin on a figure on `plane`: instead of panning
+    /// the slide, such a drag is sent to the program as [`Message::Pointer`]s
+    /// with `held` set, in the plane's units, until the button comes up -- for
+    /// a picture a presenter turns by hand. A click there is the program's too:
+    /// one `held` message at the place, then one without. Implies
+    /// [`Self::follows_pointer`].
+    #[must_use]
+    pub fn grabs(mut self, plane: impl Into<String>) -> Self {
+        self.follows_pointer = true;
+        self.grabs.push(plane.into());
+        self
+    }
+
+    /// Claims the shift-wheel over a figure on `plane`, where nothing on the
+    /// slide wants it (a blend under the pointer still does, §19c): sent to the
+    /// program as [`Message::Wheel`]s, for a setting turned by hand over a live
+    /// picture -- the size of a window, a threshold. The bare wheel is still
+    /// the plot's or the pane's, and control-wheel the slide's. Implies
+    /// [`Self::follows_pointer`].
+    #[must_use]
+    pub fn wheels(mut self, plane: impl Into<String>) -> Self {
+        self.follows_pointer = true;
+        self.wheels.push(plane.into());
+        self
     }
 
     /// Adds an argument.
@@ -314,6 +362,8 @@ fn weight(message: &Message) -> usize {
         Message::Hello { targets, .. } => targets.iter().map(String::len).sum(),
         Message::Tick(_) => 8,
         Message::Shutdown => 0,
+        Message::Pointer { plane, .. } => plane.len() + 17,
+        Message::Wheel { plane, .. } => plane.len() + 24,
     }
 }
 

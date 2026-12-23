@@ -771,6 +771,12 @@ even in display, because a stacked pair reads badly on a tall slanted sign — a
 `limits(base, under, over)` states the geometry outright when you want it
 regardless.
 
+Words in quotation marks, `x = 2.31 " ppm"`, are set in the font of the text
+around the equation. Three more are for tables of equations: `display(a/b)` sets
+a fraction at full size inside a `mat` cell, `1 slash 6` is a slash rather than a
+fraction, and a backslash makes the next character only itself, so
+`lr(\(, size: 240%)` is one tall bracket.
+
 `examples/07-maths.rs` shows both side by side, and is short enough to read in
 one sitting.
 
@@ -828,6 +834,22 @@ tag("anomaly", image("Figures/grid.png").width(inches(6.5)))
 ```rust
 live("reading", text("-.-- ppm"))
 ```
+
+A plot in a live region takes the points into its first series, or into the one
+marked `.live()`, so that a moving line can be drawn over the rest.
+
+The program can also be told where you are pointing, and answer. It has to be
+asked for, on the figure and on the program:
+
+```rust
+plot().image_on("Figures/map.png", extent(0.0, 0.0, 6.0, 3.0), "ground")
+Program::new("python").arg("explore.py").follows_pointer()
+```
+
+It is then sent the place on `ground`, in the map's own units, whenever that
+changes. `.grabs("ground")` gives it the drags and clicks that begin there, and
+`.wheels("ground")` the shift-wheel. If the program draws its own mark for the
+pointer, `.pointer_drawn()` on the plot hides the ordinary one.
 
 `crates/deck/src/build.rs` is the whole API, one documented builder after
 another, and is the place to look when this list runs out.

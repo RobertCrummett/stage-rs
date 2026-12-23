@@ -3147,7 +3147,20 @@ impl Renderer<'_> {
                 }
 
                 let size = size_of(&self.page.text.merge(style));
-                let ctx = stage_math::Context::new(math.font, math.table, size.to_pt());
+                // The font of the text around the equation, for its quoted
+                // prose: the first the shaper would reach for in this style
+                // (`face_of`), taken from the chain rather than through `self`
+                // so the context does not hold `self` borrowed.
+                let merged = self.page.text.merge(style);
+                let chain = self.fonts.chain;
+                let prose = chain
+                    .order_in(Role::Text, cut_of(&merged), family_of(&merged))
+                    .first()
+                    .and_then(|index| chain.font(*index).map(|font| (*index, font)));
+                let mut ctx = stage_math::Context::new(math.font, math.table, size.to_pt());
+                if let Some((_, font)) = prose {
+                    ctx = ctx.with_text_font(font);
+                }
                 let laid = ctx.layout(
                     &node,
                     if *display { stage_math::Style::DISPLAY } else { stage_math::Style::TEXT },
@@ -3192,7 +3205,9 @@ impl Renderer<'_> {
                 let font =
                     crate::Face { font: math.font, id: self.math_font_index().unwrap_or(u64::MAX) };
                 let speech = self.speech();
-                let (_, stats) = crate::lower(scene, parent, &laid, font, origin, colour, speech);
+                let prose = prose.map(|(index, font)| crate::Face { font, id: index as u64 });
+                let (_, stats) =
+                    crate::lower(scene, parent, &laid, font, prose, origin, colour, speech);
                 if stats.outlines_missing > 0 {
                     self.diagnostics.push(
                         Diagnostic::warning(

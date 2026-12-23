@@ -36,8 +36,16 @@ fn an_equation_lowers_to_drawable_nodes() {
         let laid = ctx.layout(&node, Style::DISPLAY);
 
         let mut scene = Scene::new();
-        let (root, stats) =
-            lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        let (root, stats) = lower(
+            &mut scene,
+            None,
+            &laid,
+            Face { font, id: 0 },
+            None,
+            Point::ZERO,
+            Color::WHITE,
+            None,
+        );
 
         assert!(stats.glyphs >= 4, "a+b over c is at least four glyphs");
         assert_eq!(stats.rules, 1, "and exactly one fraction bar");
@@ -57,7 +65,7 @@ fn a_tagged_subformula_becomes_a_findable_group() {
         let laid = ctx.layout(&node, Style::DISPLAY);
 
         let mut scene = Scene::new();
-        lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        lower(&mut scene, None, &laid, Face { font, id: 0 }, None, Point::ZERO, Color::WHITE, None);
 
         let num = scene.find(&name("numerator")).expect("numerator should be findable");
         let den = scene.find(&name("denominator")).expect("denominator should be findable");
@@ -159,7 +167,7 @@ fn nested_names_nest_as_groups() {
         let laid = ctx.layout(&node, Style::DISPLAY);
 
         let mut scene = Scene::new();
-        lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        lower(&mut scene, None, &laid, Face { font, id: 0 }, None, Point::ZERO, Color::WHITE, None);
 
         let outer = scene.find(&name("outer")).expect("outer");
         let inner = scene.find(&name("inner")).expect("inner");
@@ -219,8 +227,16 @@ fn lowering_a_deeply_nested_equation_does_not_overflow_the_stack() {
         }
 
         let mut scene = Scene::new();
-        let (_, stats) =
-            lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        let (_, stats) = lower(
+            &mut scene,
+            None,
+            &laid,
+            Face { font, id: 0 },
+            None,
+            Point::ZERO,
+            Color::WHITE,
+            None,
+        );
         assert_eq!(stats.rules, 1500, "every bar should be emitted");
         assert!(stats.glyphs >= 1500);
     });
@@ -255,6 +271,7 @@ fn lowering_is_deterministic() {
                 None,
                 &laid,
                 Face { font, id: 0 },
+                None,
                 Point::ZERO,
                 Color::WHITE,
                 None,
@@ -279,8 +296,16 @@ fn a_space_inside_an_equation_is_not_a_missing_glyph() {
         let laid = ctx.layout(&node, Style::DISPLAY);
 
         let mut scene = Scene::new();
-        let (_, stats) =
-            lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        let (_, stats) = lower(
+            &mut scene,
+            None,
+            &laid,
+            Face { font, id: 0 },
+            None,
+            Point::ZERO,
+            Color::WHITE,
+            None,
+        );
 
         assert_eq!(stats.outlines_missing, 0, "a space is not a missing outline");
         assert_eq!(stats.blanks, 1, "it is a blank, and is counted as one");
@@ -304,8 +329,16 @@ fn a_glyph_the_font_cannot_draw_is_still_reported() {
             content: stage_math::Content::Glyph { glyph: stage_text::GlyphId(0xFFFF), size: 24.0 },
         };
         let mut scene = Scene::new();
-        let (_, stats) =
-            lower(&mut scene, None, &laid, Face { font, id: 0 }, Point::ZERO, Color::WHITE, None);
+        let (_, stats) = lower(
+            &mut scene,
+            None,
+            &laid,
+            Face { font, id: 0 },
+            None,
+            Point::ZERO,
+            Color::WHITE,
+            None,
+        );
 
         assert_eq!(stats.outlines_missing, 1, "an unreadable glyph must still be reported");
         assert_eq!(stats.blanks, 0);

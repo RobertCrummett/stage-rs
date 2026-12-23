@@ -97,26 +97,31 @@ pub fn put_text(content: &mut Content, value: &str) -> bool {
     false
 }
 
-/// Puts new points into the first series of the first plot in a template.
+/// Puts new points into the first series of the first plot in a template -- or
+/// into the one the deck marked as the live one (`Series::live`), wherever it
+/// comes, so that it can be drawn over the rest.
 ///
 /// The same idea: the deck fixed the axes, the colour and the legend, and an
 /// update changes only the numbers.
 pub fn put_series(content: &mut Content, points: &[[f64; 2]]) -> bool {
     for item in &mut content.items {
         let found = match item {
-            Item::Plot(plot) => match plot.series.first_mut() {
-                Some(series) => {
-                    series.points = points.to_vec();
-                    true
+            Item::Plot(plot) => {
+                let k = plot.series.iter().position(|s| s.live).unwrap_or(0);
+                match plot.series.get_mut(k) {
+                    Some(series) => {
+                        series.points = points.to_vec();
+                        true
+                    }
+                    None => {
+                        plot.series.push(crate::Series {
+                            points: points.to_vec(),
+                            ..crate::Series::default()
+                        });
+                        true
+                    }
                 }
-                None => {
-                    plot.series.push(crate::Series {
-                        points: points.to_vec(),
-                        ..crate::Series::default()
-                    });
-                    true
-                }
-            },
+            }
             Item::Styled { body, .. }
             | Item::Placed { body, .. }
             | Item::Box { body, .. }
@@ -213,6 +218,22 @@ mod tests {
         assert_eq!(plot.series[0].points, [[0.0, 1.0], [1.0, 0.5]]);
         assert_eq!(plot.series[0].name, Some(Content::from("misfit")), "the name survived");
         assert_eq!(plot.series[0].colour, Some(stage_core::Color::RED), "and the colour");
+    }
+
+    #[test]
+    fn new_points_go_into_the_series_marked_live_wherever_it_comes() {
+        // Drawn last so that it lies over the others: the deck says which.
+        let mut template = Content::single(Item::Plot(Box::new(crate::Plot {
+            series: vec![
+                crate::Series { points: vec![[5.0, 5.0]], ..crate::Series::default() },
+                crate::Series { live: true, ..crate::Series::default() },
+            ],
+            ..crate::Plot::default()
+        })));
+        assert!(put_series(&mut template, &[[0.0, 1.0], [1.0, 0.5]]));
+        let Item::Plot(plot) = &template.items[0] else { panic!("a plot") };
+        assert_eq!(plot.series[0].points, [[5.0, 5.0]], "the deck's own series untouched");
+        assert_eq!(plot.series[1].points, [[0.0, 1.0], [1.0, 0.5]]);
     }
 
     #[test]

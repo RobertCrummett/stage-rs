@@ -32,13 +32,15 @@
 //! | `limits(sum, i=1, n)` | material set under and over a base |
 //! | `mat(a, b; c, d)` | a matrix: `,` divides columns, `;` rows |
 //! | `phantom(x)`, `vphantom(x)` | room for `x`, drawn as nothing: all of its box, or its height and depth at no width |
+//! | `display(x)` | `x` at display size wherever it is, a `mat` cell included |
+//! | `slash`, `\(` | a slash that is not a fraction; any character as only itself |
 //! | `thin`, `med`, `thick`, `quad`, `qquad` | named spaces (`SPACES`) |
 //! | `dif`, `diff` | the upright differential of `integral f(x) dif x` |
 //! | `dot`, `dots` | the multiplication dot and the ellipsis (`ALIASES`) |
 //! | `bb(R)`, `cal(H)`, `script(H)`, `frak(g)`, `sans(T)`, `mono(x)` | mathematical alphabets |
 //! | `upright(d)`, `bold(v)`, `italic(x)` | the same, for the ordinary faces |
 //! | `op("geo")` | a named operator: upright, with operator spacing |
-//! | `"ppm"` | literal text inside an equation, set upright |
+//! | `"ppm"` | literal text inside an equation: the surrounding text's font where layout has one, else upright |
 //!
 //! # What it reports
 //!
@@ -136,6 +138,9 @@ const ALIASES: &[(&str, char, Class)] = &[
     // name followed immediately by a parenthesis.
     ("dot", '\u{22C5}', Class::Bin),
     ("dots", '\u{2026}', Class::Ord),
+    // A slash that is not a fraction: `sqrt(1 slash 6)` sets 1/6 on its side,
+    // as Typst writes it. An ordinary atom, so it closes up with its neighbours.
+    ("slash", '/', Class::Ord),
 ];
 
 /// Named spaces, in math units.
@@ -584,11 +589,21 @@ impl<'a> Parser<'a> {
             // expects.
             return Some(MathNode::delimited('(', MathNode::Row(body), ')'));
         }
+        if ch == '\\' && self.chars.clone().nth(1).is_some_and(|(_, next)| !next.is_whitespace()) {
+            // An escaped character is that character and nothing more, as Typst
+            // writes it: `\(` is a parenthesis that opens no group -- what
+            // `lr(\(, size: 250%)` needs for a bracket standing alone, say a
+            // column of brackets in a table of equations.
+            self.bump();
+            let next = self.bump().expect("looked at");
+            return Some(MathNode::symbol(next));
+        }
         if ch == '"' {
-            // Literal text inside an equation (§7): `x = 2.31 " ppm"`. Upright,
-            // because it is prose rather than a product of variables, and the
-            // spaces inside it are kept -- which is the reason an author reaches
-            // for quotation marks rather than writing the letters out.
+            // Literal text inside an equation (§7): `x = 2.31 " ppm"`, a
+            // `MathNode::Text`. Prose rather than a product of variables: set
+            // in the text's font where layout has one and upright otherwise,
+            // with the spaces inside it kept -- which is the reason an author
+            // reaches for quotation marks rather than writing the letters out.
             self.bump();
             let mut text = String::new();
             loop {
@@ -606,7 +621,7 @@ impl<'a> Parser<'a> {
                     Some(c) => text.push(c),
                 }
             }
-            return Some(MathNode::alphabet(Variant::Upright, MathNode::literal(&text)));
+            return Some(MathNode::Text(text));
         }
         if ch.is_ascii_digit() {
             // Digits group, so `2.31` is one number rather than three atoms.
@@ -942,6 +957,7 @@ impl<'a> Parser<'a> {
             "limits" => MathNode::limits(arg(0), arg(1), arg(2)),
             "phantom" => MathNode::phantom(arg(0), true),
             "vphantom" => MathNode::phantom(arg(0), false),
+            "display" => MathNode::Display(Box::new(arg(0))),
             "mat" => {
                 // The head that consumes its separators: `;` starts a row and
                 // `,` a column, and neither is set.
@@ -1166,6 +1182,7 @@ mod tests {
     fn collect(node: &MathNode, out: &mut Vec<char>) {
         match node {
             MathNode::Symbol { ch, .. } => out.push(*ch),
+            MathNode::Text(text) => out.extend(text.chars()),
             MathNode::Row(items) => items.iter().for_each(|n| collect(n, out)),
             MathNode::Fraction { numerator, denominator, .. } => {
                 collect(numerator, out);
@@ -1224,6 +1241,54 @@ mod tests {
         // `a` must be a variable, not the start of a symbol name lookup.
         assert_eq!(symbols(&ok("a")), vec!['a']);
         assert_eq!(symbols(&ok("x y")), vec!['x', 'y']);
+    }
+
+    #[test]
+    fn a_quotation_is_one_piece_of_prose() {
+        // Not a row of symbols each with a class of its own: one `Text`, which
+        // layout sets in the text's font and spaces as a single atom.
+        let node = ok("\"well-posed\"");
+        let text = match &node {
+            MathNode::Text(t) => Some(t.as_str()),
+            MathNode::Row(items) => match items.as_slice() {
+                [MathNode::Text(t)] => Some(t.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(text, Some("well-posed"), "{node:?}");
+        assert_eq!(node.class(), Class::Ord);
+    }
+
+    #[test]
+    fn an_escaped_bracket_stands_alone() {
+        // `lr(\(, size: 250%)`: one tall parenthesis, opening no group.
+        match ok("lr(\\(, size: 250%)") {
+            MathNode::Delimited { left, right, size, .. } => {
+                assert_eq!(left, Some('('));
+                assert_eq!(right, None);
+                assert_eq!(size, Some(2.5));
+            }
+            other => panic!("expected a delimiter, got {other:?}"),
+        }
+        match ok("lr(\\), size: 250%)") {
+            MathNode::Delimited { left, .. } => assert_eq!(left, Some(')')),
+            other => panic!("expected a delimiter, got {other:?}"),
+        }
+        assert_eq!(symbols(&ok("\\(x")), vec!['(', 'x'], "no group is opened");
+    }
+
+    #[test]
+    fn display_sets_its_content_at_display_size_wherever_it_is() {
+        assert!(matches!(ok("display(x/y)"), MathNode::Display(_)));
+    }
+
+    #[test]
+    fn slash_is_a_slash_and_not_a_fraction() {
+        // `sqrt(1 slash 6)`, as Typst writes 1/6 on its side.
+        let node = ok("1 slash 6");
+        assert_eq!(symbols(&node), vec!['1', '/', '6']);
+        assert!(!matches!(node, MathNode::Fraction { .. }));
     }
 
     #[test]

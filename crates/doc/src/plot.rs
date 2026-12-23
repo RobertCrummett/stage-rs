@@ -111,6 +111,13 @@ pub struct Plot {
     /// them, Escape, or a step that names one, and the others follow — as
     /// windows on one coordinate plane do.
     pub link: Option<String>,
+    /// Whether the pointer over its plotting area is drawn by the slide rather
+    /// than by the system: a live program following the pointer (`Program::
+    /// follows_pointer`) that marks where it is in its own way. The system
+    /// pointer is hidden there, and neither it nor the plots this one is joined
+    /// to draw a crosshair or a cross for it (§25) -- two marks for one place,
+    /// one of them the wrong shape. Joined plots still look together.
+    pub pointer_drawn: bool,
     /// Colour of the rules — the axes or frame, and the ticks — where it is not
     /// the numbers' own. `None` rules them in [`Plot::ink`].
     pub rule_ink: Option<Color>,
@@ -179,6 +186,10 @@ pub struct Underlay {
     /// What its edges are, in the plot's own units: west, east, north and
     /// south of a map, or any extent of any figure.
     pub extent: stage_core::Extent,
+    /// The plane it depicts (§19b), if the deck says so: a name, matched and
+    /// never interpreted, so that what is under the pointer on it can be asked
+    /// (and told to a program that follows the pointer) as for any figure.
+    pub plane: Option<String>,
 }
 
 impl Default for Plot {
@@ -204,6 +215,7 @@ impl Default for Plot {
             fixed: false,
             images: Vec::new(),
             link: None,
+            pointer_drawn: false,
             rule_ink: None,
             size_is_area: false,
             keep_aspect: false,
@@ -677,6 +689,11 @@ pub struct Series {
     /// plotting script draws a set of segments. Unset, a NaN is a solver that
     /// diverged, and the deck is told how many were left out (§34).
     pub gaps: bool,
+    /// Whether a live series sent to the plot's region is put here rather
+    /// than into the first series (`stage_doc::put_series`). So the live line
+    /// can be drawn last, over the deck's own -- a window a program moves over
+    /// a map's markers -- where the first series is drawn under everything.
+    pub live: bool,
 }
 
 impl Default for Series {
@@ -693,6 +710,7 @@ impl Default for Series {
             area: None,
             spread: None,
             gaps: false,
+            live: false,
         }
     }
 }

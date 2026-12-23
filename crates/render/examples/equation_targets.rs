@@ -85,8 +85,16 @@ fn main() {
     let origin = Point::new(Abs::pt(60.0), Abs::pt(laid.ascent + 60.0));
 
     let mut scene = Scene::new();
-    let (_, stats) =
-        lower(&mut scene, None, &laid, Face { font: &font, id: 0 }, origin, Color::WHITE, None);
+    let (_, stats) = lower(
+        &mut scene,
+        None,
+        &laid,
+        Face { font: &font, id: 0 },
+        None,
+        origin,
+        Color::WHITE,
+        None,
+    );
     println!(
         "{} glyphs, {} rules, {} named groups, {} glyphs without outlines",
         stats.glyphs, stats.rules, stats.groups, stats.outlines_missing

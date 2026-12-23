@@ -184,6 +184,22 @@ pub enum MathNode {
     /// The reference decks use negative values to pull symbols together, so
     /// this is signed.
     Space(f64),
+    /// Prose inside an equation: what an author writes in quotation marks,
+    /// `x = 2.31 " ppm"` (§7, "text inside mathematics").
+    ///
+    /// Set in the font of the text around the equation when layout is given
+    /// one (`Context::with_text_font`), as Typst sets it: a word in an equation
+    /// is the word in the sentence beside it, and in a sans deck it reads as
+    /// sans. Without one it is set upright in the maths font, which is what a
+    /// quotation always was here. Either way it is one ordinary atom -- nothing
+    /// inside it is an operator, so the hyphen in `"well-posed"` is spaced as a
+    /// hyphen and not as a minus sign.
+    Text(String),
+    /// Content set in display style wherever it is: `display(x)`, as Typst
+    /// writes it. A fraction in a matrix cell is otherwise set a level down,
+    /// as TeX sets it; a table of equations aligned with `mat` wants its
+    /// fractions at the size they have on a line of their own.
+    Display(Box<MathNode>),
     /// Nothing. Useful as an empty script or an absent delimiter, and it keeps
     /// callers from needing `Option` everywhere.
     Empty,
@@ -429,6 +445,10 @@ impl MathNode {
             // Ordinary whatever it hides, as TeX's phantoms are: there is
             // nothing drawn to space an operator round.
             Self::Phantom { .. } | Self::Space(_) | Self::Empty => Class::Ord,
+            // One word, however many letters: an ordinary atom.
+            Self::Text(_) => Class::Ord,
+            // A style is not a class: it spaces as what it holds.
+            Self::Display(node) => node.class(),
         }
     }
 
@@ -440,6 +460,8 @@ impl MathNode {
             Self::Tagged { node, .. } => node.is_empty(),
             Self::Alphabet { node, .. } => node.is_empty(),
             Self::Classed { node, .. } => node.is_empty(),
+            Self::Text(text) => text.is_empty(),
+            Self::Display(node) => node.is_empty(),
             _ => false,
         }
     }
@@ -464,6 +486,7 @@ impl MathNode {
             Self::Tagged { node, .. } => node.len(),
             Self::Alphabet { node, .. } => node.len(),
             Self::Classed { node, .. } => node.len(),
+            Self::Display(node) => node.len(),
             Self::Accent { base, .. } => base.len(),
             Self::Matrix { rows } => rows.iter().flatten().map(Self::len).sum(),
             Self::Limits { base, under, over } => {

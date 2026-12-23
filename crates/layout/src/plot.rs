@@ -648,8 +648,11 @@ pub fn lower(
 
     // A scale bar (`Plot::scale_bar`), measured on the view being drawn: a
     // round length about a fifth of the width showing, in the lower left
-    // corner (or the lower right, `Plot::scale_bar_right`), white over a dark
-    // halo and a translucent dark backing, so it reads on any map.
+    // corner (or the lower right, `Plot::scale_bar_right`), in the plot's ink
+    // over a halo and a translucent backing that contrast with it -- dark under
+    // light ink, light under dark -- so it reads on any map. (It was always a
+    // dark backing, and under a deck's dark ink the bar and its words were dark
+    // on dark: "too hard to read", said of a talk's maps.)
     if let Some(per_unit) = plot.scale_bar
         && plot.x.scale != Scale::Log
         && per_unit.is_finite()
@@ -683,6 +686,11 @@ pub fn lower(
             // none. Laid out with the bar, so it follows it from view to view.
             let size = pen.measure(&label);
             let pad = Abs::pt(4.0);
+            let light_ink = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
+            let (backing_paint, halo_paint) = match light_ink {
+                true => (Color::BLACK.fade(0.55), Color::BLACK.fade(0.6)),
+                false => (Color::WHITE.fade(0.8), Color::WHITE.fade(0.85)),
+            };
             let half = (width + Abs::pt(3.0)) / 2.0;
             let backing = Rect::from_corners(
                 Point::new(left.min(foot.x - size.width / 2.0) - pad, foot.y - size.height - pad),
@@ -692,7 +700,7 @@ pub fn lower(
                 Some(parent),
                 Shape::filled(
                     Path::rounded_rect(backing, Corners::splat(Abs::pt(4.0))),
-                    Paint::solid(Color::BLACK.fade(0.55)),
+                    Paint::solid(backing_paint),
                 ),
             );
             scene.add_shape(
@@ -700,7 +708,7 @@ pub fn lower(
                 Shape::stroked(
                     bar.clone(),
                     Stroke::new(width + Abs::pt(3.0)),
-                    Paint::solid(Color::BLACK.fade(0.6)),
+                    Paint::solid(halo_paint),
                 ),
             );
             scene.add_shape(
@@ -739,7 +747,10 @@ fn round_length(most: f64) -> Option<f64> {
         return None;
     }
     let decade = 10f64.powf(most.log10().floor());
-    [5.0, 2.0, 1.0]
+    // Finer than 1-2-5, so the bar stays near a fifth of the view: with only
+    // those a map 233 km across had a 20 km bar, under a tenth of its width,
+    // and that was "too short" on a talk's maps.
+    [5.0, 4.0, 3.0, 2.0, 1.5, 1.0]
         .into_iter()
         .map(|step| step * decade)
         .find(|length| *length <= most * (1.0 + 1e-9))
@@ -808,6 +819,15 @@ fn draw_images(
             continue;
         }
         let node = scene.add_image(Some(under), Image { resource, size, crop: None });
+        // A plane declared for it, so the pointer over it is somewhere on that plane (§19b). The
+        // figure's own coordinates run from its top-left corner, which is the extent's west and north
+        // on an even axis; a name that cannot be one is left without, as an image's would be.
+        if let Some(name) =
+            underlay.plane.as_deref().and_then(|n| stage_core::Name::new(n.to_string()))
+            && let Some(map) = stage_core::PlaneMap::new(name, e, size)
+        {
+            scene.set_plane(node, map);
+        }
         let turned = |from: Abs, to: Abs| if to < from { -1.0 } else { 1.0 };
         scene.set_transform(
             node,

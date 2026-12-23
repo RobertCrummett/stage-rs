@@ -732,6 +732,39 @@ fn a_scale_bar_sits_on_a_translucent_backing_round_its_bar_and_words() {
 }
 
 #[test]
+fn a_scale_bar_backing_contrasts_with_the_ink() {
+    // Dark ink over a dark backing was unreadable: the backing is light under
+    // dark ink and dark under light, and the words are in the ink either way.
+    for (ink, light_backing) in [(Color::rgb(20, 44, 61), true), (Color::WHITE, false)] {
+        let Some(laid) = laid(
+            a_plot()
+                .x_range(0.0, 10.0)
+                .y_range(0.0, 10.0)
+                .ink(ink)
+                .series(curve("r", &RISING))
+                .scale_bar(1000.0)
+                .hide_x_numbers(),
+        ) else {
+            skip();
+            return;
+        };
+        let backing = laid
+            .scene
+            .nodes()
+            .iter()
+            .find_map(|n| match &n.kind {
+                NodeKind::Shape(s) => {
+                    s.fill.filter(|p| p.color.a < 1.0 && p.color.a > 0.3).map(|p| p.color)
+                }
+                _ => None,
+            })
+            .expect("a translucent backing is drawn");
+        let light = backing.r + backing.g + backing.b > 1.5;
+        assert_eq!(light, light_backing, "ink {ink:?}: backing {backing:?}");
+    }
+}
+
+#[test]
 fn a_scale_bar_can_sit_in_the_lower_right_corner() {
     // A map whose lower left holds something else puts its bar on the right:
     // the same bar, its words as far right of the plot's middle as the usual

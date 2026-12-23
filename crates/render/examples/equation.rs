@@ -35,7 +35,8 @@ fn draw(scene: &mut Scene, font: &Font<'_>, laid: &MathBox, x: f64, y: f64, colo
             );
             scene.add_shape(None, Shape::filled(Path::rect(rect), Paint::solid(colour)));
         }
-        Content::Empty | Content::Row(_) => {}
+        // This example gives its context no text font, so there is no prose.
+        Content::Prose { .. } | Content::Empty | Content::Row(_) => {}
     });
 }
 

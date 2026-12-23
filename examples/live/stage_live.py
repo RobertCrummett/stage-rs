@@ -54,6 +54,8 @@ _FAILED = 6
 _HELLO = 7
 _TICK = 8
 _SHUTDOWN = 9
+_POINTER = 10
+_WHEEL = 11
 
 _out = sys.stdout.buffer
 # Read through the raw file descriptor rather than `sys.stdin.buffer`.
@@ -142,8 +144,14 @@ def _read_exactly(count):
 def read_message():
     """Block until the runtime says something. `None` at end of input.
 
-    Returns ``("hello", version, targets)`` or ``("shutdown",)``. A frame this
-    client cannot make sense of comes back as ``("unknown", kind)``.
+    Returns ``("hello", version, targets)`` or ``("shutdown",)``, and for a
+    program the deck started with ``follows_pointer()``,
+    ``("pointer", plane, (x, y), held)`` -- where the pointer is on a plane, in
+    its own units, and whether a drag the program claimed is holding it -- or
+    ``("pointer", "", None, False)`` when it has left every figure on one. One
+    started with ``wheels(plane)`` is also sent ``("wheel", plane, (x, y),
+    notches)``. A frame this client cannot make sense of comes back as
+    ``("unknown", kind)``.
 
     **This never raises on what it is given.** Every bound the Rust decoder
     applies is applied here too, because the caller is usually a background
@@ -204,6 +212,18 @@ def read_message():
     if kind == _SHUTDOWN:
         _stopping = True
         return ("shutdown",)
+    if kind == _POINTER:
+        if at + 17 > len(body):
+            return ("unknown", kind)
+        plane = body[5:at].decode("utf-8", "replace")
+        flags, x, y = struct.unpack_from("<Bdd", body, at)
+        return ("pointer", plane, (x, y) if flags & 1 else None, bool(flags & 2))
+    if kind == _WHEEL:
+        if at + 24 > len(body):
+            return ("unknown", kind)
+        plane = body[5:at].decode("utf-8", "replace")
+        x, y, notches = struct.unpack_from("<ddd", body, at)
+        return ("wheel", plane, (x, y), notches)
     return ("unknown", kind)
 
 

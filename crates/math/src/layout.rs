@@ -40,6 +40,17 @@ pub enum Content {
         /// The size to draw it at, in points.
         size: f64,
     },
+    /// A glyph of the *text's* font rather than the maths font's: one
+    /// character of quoted prose (`MathNode::Text`), drawn at its box's
+    /// baseline origin.
+    Prose {
+        /// Which glyph, in the text font.
+        glyph: GlyphId,
+        /// The size to draw it at, in points.
+        size: f64,
+        /// The character it draws, so an exported equation can say it.
+        ch: char,
+    },
     /// A filled rectangle spanning the box: a fraction bar or a radical rule.
     Rule,
     /// Children at offsets from this box's baseline origin.
@@ -107,6 +118,9 @@ impl MathBox {
 /// Everything layout needs from the outside: a font, its maths table, a size.
 pub struct Context<'a> {
     font: &'a Font<'a>,
+    /// The font of the text around the equation, which quoted prose is set in
+    /// (`MathNode::Text`). `None` sets it upright in the maths font.
+    text: Option<&'a Font<'a>>,
     math: &'a MathTable<'a>,
     base_pt: f64,
     /// Characters the maths font could not draw, in the order first met.
@@ -158,12 +172,21 @@ impl<'a> Context<'a> {
     pub fn new(font: &'a Font<'a>, math: &'a MathTable<'a>, base_pt: f64) -> Self {
         Self {
             font,
+            text: None,
             math,
             base_pt,
             missing: core::cell::RefCell::new(Vec::new()),
             depth: core::cell::Cell::new(0),
             too_deep: core::cell::Cell::new(false),
         }
+    }
+
+    /// Sets quoted prose in `font`, the font of the text around the equation,
+    /// as Typst does: a word in an equation reads as the word in the sentence
+    /// beside it. Operators, numbers and variables stay the maths font's.
+    pub fn with_text_font(mut self, font: &'a Font<'a>) -> Self {
+        self.text = Some(font);
+        self
     }
 
     /// The characters this context could not set, in the order first met.
@@ -233,6 +256,17 @@ impl<'a> Context<'a> {
                 });
                 self.symbol(self.variant_char(*ch, variant), node.class(), style)
             }
+            MathNode::Text(text) => match self.text {
+                Some(font) => self.prose(text, font, style),
+                // No text font: upright in the maths font, character by
+                // character, as quotations were set before there was one.
+                None => self
+                    .layout(&MathNode::alphabet(Variant::Upright, MathNode::literal(text)), style),
+            },
+            MathNode::Display(node) => self.layout(
+                node,
+                Style { level: crate::style::Level::Display, cramped: false, ..style },
+            ),
             MathNode::Row(nodes) => self.row(nodes, style),
             MathNode::Fraction { numerator, denominator, bar } => {
                 self.fraction(numerator, denominator, *bar, style)
@@ -1239,6 +1273,67 @@ impl<'a> Context<'a> {
             .best_fit(target)
             .or_else(|| construction.largest())
             .map_or(glyph, |variant| variant.glyph)
+    }
+
+    /// Quoted prose in the text's font: its characters side by side at their
+    /// advances, one ordinary atom. Not shaped -- no kerning or ligatures --
+    /// because an equation's words are a few letters long and a shaper would
+    /// be a second text engine inside the first; the outlines and advances are
+    /// the font's own.
+    fn prose(&self, text: &str, font: &Font<'_>, style: Style) -> MathBox {
+        let size = self.em(style);
+        let per_unit = size / f64::from(font.units_per_em().max(1));
+        let (mut x, mut ascent, mut descent) = (0.0f64, 0.0f64, 0.0f64);
+        let mut children = Vec::new();
+        for ch in text.chars() {
+            let Some(glyph) = font.glyph(ch) else {
+                let mut missing = self.missing.borrow_mut();
+                if !missing.contains(&ch) {
+                    missing.push(ch);
+                }
+                continue;
+            };
+            let width = f64::from(font.advance(glyph).unwrap_or(0)) * per_unit;
+            let (up, down) = match font.outline(glyph) {
+                Some(path) => {
+                    let b = path.tight_bounds(Transform::IDENTITY, BOUNDS_TOLERANCE);
+                    if b.is_empty() {
+                        (0.0, 0.0)
+                    } else {
+                        (
+                            (-b.min.y.to_pt() * per_unit).max(0.0),
+                            (b.max.y.to_pt() * per_unit).max(0.0),
+                        )
+                    }
+                }
+                None => (0.0, 0.0),
+            };
+            ascent = ascent.max(up);
+            descent = descent.max(down);
+            children.push(Placed {
+                dx: x,
+                dy: 0.0,
+                box_: MathBox {
+                    width,
+                    ascent: up,
+                    descent: down,
+                    italic: 0.0,
+                    class: Class::Ord,
+                    name: None,
+                    content: Content::Prose { glyph, size, ch },
+                },
+            });
+            x += width;
+        }
+        MathBox {
+            width: x,
+            ascent,
+            descent,
+            italic: 0.0,
+            class: Class::Ord,
+            name: None,
+            content: Content::Row(children),
+        }
     }
 
     fn symbol(&self, ch: char, class: Class, style: Style) -> MathBox {

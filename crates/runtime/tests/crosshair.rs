@@ -202,6 +202,31 @@ fn leaving_the_area_or_the_window_clears_the_crosshair() {
 }
 
 #[test]
+fn a_plot_whose_pointer_the_slide_draws_has_no_crosshair_and_draws_no_cross() {
+    // A live program marks the place on "b" its own way: over it the system
+    // pointer is hidden and nothing is twinned; over "a" the pointer is a
+    // crosshair, but "b" draws no cross. The two still look together.
+    let slide = Slide::new(content![
+        place(Top + Left).at(inches(2.0), inches(0.5)).body(strip("a", 10.0).link("ground")),
+        place(Top + Left)
+            .at(inches(2.0), inches(2.6))
+            .body(strip("b", 6.0).link("ground").pointer_drawn()),
+    ]);
+    let Some(mut session) = session_of(vec![slide]) else { return };
+    assert!(plot_of(&session, "b").pointer_drawn && !plot_of(&session, "a").pointer_drawn);
+
+    session.act(&Action::Pointer(over(&session, "b", 0.4, 0.5)));
+    assert!(!session.wants_crosshair(), "no crosshair over a plot whose pointer is drawn");
+    assert!(session.crosshairs().is_empty(), "and no cross on its partner");
+    assert!(session.hides_pointer(), "the system pointer is hidden there");
+
+    session.act(&Action::Pointer(over(&session, "a", 0.4, 0.5)));
+    assert!(session.crosshairs().is_empty(), "no cross on the plot whose pointer is drawn");
+    assert!(!session.wants_crosshair(), "and so nothing to twin: the arrow");
+    assert!(!session.hides_pointer(), "and the pointer shows");
+}
+
+#[test]
 fn a_plot_that_is_not_linked_keeps_the_arrow() {
     let Some(mut session) = session_of(vec![slide_of_strips()]) else { return };
     session.act(&Action::Pointer(over(&session, "d", 0.5, 0.5)));

@@ -59,6 +59,9 @@ pub struct Window {
     /// The plots it is looked into with: every plot on the slide with the same
     /// link shows the same ranges (`Plot::link`).
     pub link: Option<String>,
+    /// Whether the slide draws the pointer over it (`Plot::pointer_drawn`): no
+    /// crosshair over it, no cross on it, and the system pointer hidden there.
+    pub pointer_drawn: bool,
     /// Whether a zoom keeps its axes in proportion (`Plot::keep_aspect`).
     pub keep_aspect: bool,
     /// The plot whose view it boxes, by name (`Plot::locates`): every gesture
@@ -484,6 +487,7 @@ pub fn windows(deck: &Compiled, slide: usize) -> Vec<Window> {
                 key: slot.plot.name.clone().unwrap_or_else(|| (index + 1).to_string()),
                 drawn,
                 link: slot.plot.link.clone(),
+                pointer_drawn: slot.plot.pointer_drawn,
                 keep_aspect: slot.plot.keep_aspect,
                 // A map that cannot be undone boxes nothing: layout said so,
                 // and drew no box.
@@ -568,14 +572,19 @@ pub struct Hover {
 /// one hovered, and nor is a fixed one: it takes no gestures, and a crosshair
 /// over it would promise one. A fixed plot still draws its cross when another
 /// is hovered -- it shows the same ground, which is all a cross says.
+///
+/// Nor is a plot whose pointer the slide draws (`Plot::pointer_drawn`), and no
+/// cross is drawn on one: something else marks the place there.
 pub fn hover(scene: &Scene, plots: &[Window], world: Point) -> Option<Hover> {
     let (plot, _, local) = under(scene, plots, world)?;
-    if !plot.drawn.area.contains(local) {
+    if !plot.drawn.area.contains(local) || plot.pointer_drawn {
         return None;
     }
     let partners: Vec<&Window> = plots
         .iter()
-        .filter(|other| plot.joined_with(other) && showing(scene, other.node))
+        .filter(|other| {
+            plot.joined_with(other) && !other.pointer_drawn && showing(scene, other.node)
+        })
         .collect();
     if partners.is_empty() {
         return None;
@@ -606,6 +615,13 @@ pub fn hover(scene: &Scene, plots: &[Window], world: Point) -> Option<Hover> {
         })
         .collect();
     Some(Hover { plot: plot.key, at, crosses })
+}
+
+/// Whether a world point is over the plotting area of a plot whose pointer the
+/// slide draws (`Plot::pointer_drawn`), found as a gesture finds its plot.
+pub fn over_drawn_pointer(scene: &Scene, plots: &[Window], world: Point) -> bool {
+    under(scene, plots, world)
+        .is_some_and(|(plot, _, local)| plot.pointer_drawn && plot.drawn.area.contains(local))
 }
 
 /// The crosses as a scene in **device pixels**, drawn with no transform:
@@ -939,6 +955,7 @@ mod tests {
                 fixed: false,
             },
             link: None,
+            pointer_drawn: false,
             keep_aspect: false,
             locates: None,
             locate_map: None,
