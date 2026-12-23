@@ -10,12 +10,19 @@ that is still working. The same deck exports to a PDF with searchable text.
 
 It was made for scientific talks, by somebody who gives them.
 
-| | |
-|---|---|
-| ![Equations set by the built-in mathematical layout](docs/images/maths.png) | ![A line fit with whiskers, a confidence band and a shaded interval](docs/images/plots.png) |
-| Mathematics, from a compact notation | Plots, drawn as geometry rather than pictures |
-| ![Two maps of the same ground, side by side](docs/images/panes.png) | ![A terrain map half dissolved into a gravity map](docs/images/blend.png) |
-| Two maps that zoom and pan together | Two maps of one place, dissolved into each other |
+![The Navier-Stokes momentum equation, each term braced and named](docs/images/maths.png)
+
+**Mathematics**, typed in a compact notation.
+
+![Sixty years of carbon dioxide at Mauna Loa, zoomed in to single years: the axes are numbered afresh and the key stays in its corner](docs/images/co2.gif)
+
+**Plots** that rule their axes again as you zoom, and keep the key in view.
+
+![Magnetic and VLF maps of the same ground, zooming together, with a cross on each at the same place](docs/images/maps.gif)
+
+**Maps** of the same ground that zoom together, with the pointer marked on both.
+
+<sub>Data: NOAA Global Monitoring Laboratory; Geological Survey of Sweden (CC0).</sub>
 
 ## A deck
 
