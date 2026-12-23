@@ -30,7 +30,7 @@ fn draw(document: &Document) -> (Canvas, usize) {
     let mut scene = Scene::new();
     let mut textures = TextureCache::new();
     let mut next = 1u32;
-    let mut register = |bytes: &[u8]| {
+    let mut register = |bytes: &std::sync::Arc<[u8]>| {
         let id = stage_core::ResourceId::from_raw(std::num::NonZeroU32::new(next)?);
         next += 1;
         textures.insert(id, bytes).ok()?;

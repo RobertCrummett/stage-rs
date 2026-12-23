@@ -211,6 +211,13 @@ What belongs in the list: a file this repository commits. What must never:
 anything the environment supplies, since its absence is a legitimate skip and
 listing it would fail the guard on any machine that lacks it.
 
+### The same fonts on both systems
+
+Ask for a font with `stage_testkit::system_font("arial.ttf")`, by its Windows
+name. On macOS it finds the same family in `/System/Library/Fonts/Supplemental`.
+Tests that looked in `C:\Windows\Fonts` themselves skipped on a Mac, which was
+most of the layout suite.
+
 ### Auditing skips
 
 A stand-down that goes through `stage_testkit::skip` prints one recognisable

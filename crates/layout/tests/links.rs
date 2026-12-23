@@ -15,8 +15,7 @@ use stage_scene::Scene;
 use stage_text::{Cut, Font, FontChain, Role};
 
 fn faces() -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/arial.ttf")).ok()
+    stage_testkit::system_font("arial.ttf")
 }
 
 /// Lays a document out, or `None` without a font.

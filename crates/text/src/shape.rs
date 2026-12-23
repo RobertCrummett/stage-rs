@@ -581,8 +581,7 @@ mod ligature_tests {
     use super::*;
 
     fn chain_of(name: &str) -> Option<Vec<u8>> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-        std::fs::read(format!("{windir}/Fonts/{name}")).ok()
+        stage_testkit::system_font(name)
     }
 
     /// Shaping substitutes, not just the table lookup.

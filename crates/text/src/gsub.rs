@@ -231,8 +231,7 @@ mod tests {
     use crate::Font;
 
     fn face(name: &str) -> Option<Vec<u8>> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-        std::fs::read(format!("{windir}/Fonts/{name}")).ok()
+        stage_testkit::system_font(name)
     }
 
     /// A font that ships Latin ligatures offers them, longest first.

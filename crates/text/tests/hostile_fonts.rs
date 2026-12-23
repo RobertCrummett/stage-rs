@@ -137,9 +137,8 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
     out.push(("NewCMMath-Regular.otf".to_string(), data));
 
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     for name in ["arial.ttf", "times.ttf"] {
-        match std::fs::read(format!("{windir}\\Fonts\\{name}")) {
+        match std::fs::read(stage_testkit::system_font_path(name)) {
             Ok(data) => out.push((name.to_string(), data)),
             Err(_) => stage_testkit::skip(format!("skipped: {name} not installed")),
         }

@@ -19,8 +19,7 @@ const SIZE: u32 = 400;
 
 /// The system's Arial, or `None` where there is not one.
 fn faces() -> Option<Vec<Vec<u8>>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    let regular = std::fs::read(format!("{windir}/Fonts/arial.ttf")).ok()?;
+    let regular = stage_testkit::system_font("arial.ttf")?;
     Some(vec![regular])
 }
 

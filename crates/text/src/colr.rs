@@ -201,8 +201,7 @@ mod tests {
     use crate::Font;
 
     fn emoji_font() -> Option<Vec<u8>> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-        std::fs::read(format!("{windir}/Fonts/seguiemj.ttf")).ok()
+        stage_testkit::system_font("seguiemj.ttf")
     }
 
     #[test]

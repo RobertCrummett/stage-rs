@@ -409,9 +409,8 @@ mod tests {
         // Arial. Naming the family has to actually change which font draws the
         // letters -- and must not cost coverage, because the same deck reaches
         // the emoji font from a run of prose.
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-        let Ok(arial) = std::fs::read(format!("{windir}/Fonts/arial.ttf")) else { return };
-        let Ok(times) = std::fs::read(format!("{windir}/Fonts/times.ttf")) else { return };
+        let Some(arial) = stage_testkit::system_font("arial.ttf") else { return };
+        let Some(times) = stage_testkit::system_font("times.ttf") else { return };
         let (Ok(arial), Ok(times)) = (Font::parse(&arial), Font::parse(&times)) else { return };
 
         let mut chain = FontChain::new();
@@ -508,7 +507,6 @@ mod tests {
 
     /// Loads Arial's four cuts, when the machine has them.
     fn cuts() -> Vec<(Cut, Vec<u8>)> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
         [
             (Cut::REGULAR, "arial.ttf"),
             (Cut::BOLD, "arialbd.ttf"),
@@ -516,9 +514,7 @@ mod tests {
             (Cut::BOLD_ITALIC, "arialbi.ttf"),
         ]
         .into_iter()
-        .filter_map(|(cut, name)| {
-            std::fs::read(format!("{windir}/Fonts/{name}")).ok().map(|d| (cut, d))
-        })
+        .filter_map(|(cut, name)| stage_testkit::system_font(name).map(|d| (cut, d)))
         .collect()
     }
 

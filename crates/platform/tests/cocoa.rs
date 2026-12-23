@@ -310,7 +310,7 @@ mod mac {
         let (width, height) = window.client_size();
         let mut surface = Surface::new(window.raw_handle(), width, height);
         // A pattern no two rows or columns share, in the order presented.
-        for (n, pixel) in surface.pixels_mut().chunks_exact_mut(4).enumerate() {
+        for (n, pixel) in surface.pixels_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (n % width as usize, n / width as usize);
             pixel.copy_from_slice(&[(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8, 255]);
         }
@@ -340,7 +340,9 @@ mod mac {
         for y in 0..height as usize {
             let row = &captured[((top as usize + y) * width as usize) * 4..][..width as usize * 4];
             let want = &surface.pixels()[y * width as usize * 4..][..width as usize * 4];
-            for (x, (got, want)) in row.chunks_exact(4).zip(want.chunks_exact(4)).enumerate() {
+            for (x, (got, want)) in
+                row.as_chunks::<4>().0.iter().zip(want.as_chunks::<4>().0).enumerate()
+            {
                 // A window's bottom corners are rounded off by the window
                 // server, and what shows there is whatever is behind it.
                 let corner = (CORNER * window.scale_factor()) as usize;

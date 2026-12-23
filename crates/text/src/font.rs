@@ -456,8 +456,7 @@ mod tests {
     use super::*;
 
     fn system_font(name: &str) -> Option<Vec<u8>> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-        std::fs::read(format!("{windir}\\Fonts\\{name}")).ok()
+        stage_testkit::system_font(name)
     }
 
     fn math_font() -> Option<Vec<u8>> {

@@ -24,8 +24,7 @@ const SIZE: u32 = 400;
 
 /// The system's Arial, or `None` where there is not one.
 fn text_face() -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/arial.ttf")).ok()
+    stage_testkit::system_font("arial.ttf")
 }
 
 /// The mathematics font, which travels with this project.

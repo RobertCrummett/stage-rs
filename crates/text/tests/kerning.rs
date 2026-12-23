@@ -26,8 +26,7 @@
 use stage_text::{Font, GlyphId, gpos};
 
 fn system_font(name: &str) -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/{name}")).ok()
+    stage_testkit::system_font(name)
 }
 
 /// New Computer Modern Math, vendored under `assets/fonts` (ADR-0006).
@@ -168,8 +167,11 @@ fn every_kerning_subtable_is_reached() {
         let Some(data) = system_font(name) else { continue };
         let font = Font::parse(&data).expect("font");
         let g = gpos::parse(font.directory()).expect("GPOS");
-        assert!(g.subtable_count() >= 1, "{name}: no pair subtable was reached");
-        assert!(g.lookup_count() >= 1, "{name}: no lookup was reached");
+        // macOS's Times New Roman has a GPOS table with no pairs in it, and
+        // kerns through the older `kern` table instead.
+        let older = font.directory().table(stage_text::Tag::new(b"kern")).is_some();
+        assert!(g.subtable_count() >= 1 || older, "{name}: no pair subtable was reached");
+        assert!(g.lookup_count() >= 1 || older, "{name}: no lookup was reached");
         assert!(g.subtable_count() >= g.lookup_count(), "{name}: an empty lookup was kept");
 
         let (a, v) = (font.glyph('A').unwrap(), font.glyph('V').unwrap());

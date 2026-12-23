@@ -93,7 +93,9 @@ impl Surface {
         if rgba.len() != self.pixels.len() {
             return false;
         }
-        for (out, src) in self.pixels.chunks_exact_mut(BPP).zip(rgba.chunks_exact(BPP)) {
+        for (out, src) in
+            self.pixels.as_chunks_mut::<BPP>().0.iter_mut().zip(rgba.as_chunks::<BPP>().0)
+        {
             out[0] = src[2];
             out[1] = src[1];
             out[2] = src[0];

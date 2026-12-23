@@ -1196,7 +1196,9 @@ fn cursor_from(sprite: &crate::Sprite, scale: f64) -> Id {
     // Core Graphics takes premultiplied alpha; the sprite is straight.
     let premultiplied: Vec<u8> = sprite
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let a = u16::from(p[3]);
             let times = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;

@@ -1146,8 +1146,7 @@ mod tests {
 
     #[test]
     fn a_font_without_math_parses_to_none() {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-        let Ok(data) = std::fs::read(format!("{windir}/Fonts/arial.ttf")) else { return };
+        let Some(data) = stage_testkit::system_font("arial.ttf") else { return };
         let font = Font::parse(&data).expect("arial");
         assert!(MathTable::parse(font.directory()).is_none(), "Arial has no MATH table");
     }

@@ -3,8 +3,7 @@
 use stage_text::Font;
 
 fn face(name: &str) -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/{name}")).ok()
+    stage_testkit::system_font(name)
 }
 
 /// New Computer Modern Math, vendored under `assets/fonts` (ADR-0006).

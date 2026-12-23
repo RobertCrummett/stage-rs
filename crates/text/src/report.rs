@@ -239,10 +239,9 @@ mod tests {
     use stage_core::SourceId;
 
     fn available() -> Vec<(Role, Vec<u8>)> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
         let math: String =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/NewCMMath-Regular.otf").into();
-        [(Role::Text, format!("{windir}/Fonts/arial.ttf")), (Role::Math, math)]
+        [(Role::Text, stage_testkit::system_font_path("arial.ttf")), (Role::Math, math.into())]
             .into_iter()
             .filter_map(|(role, path)| std::fs::read(path).ok().map(|d| (role, d)))
             .collect()

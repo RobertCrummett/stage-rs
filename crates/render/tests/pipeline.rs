@@ -25,8 +25,7 @@ fn root() -> &'static std::path::Path {
 }
 
 fn system_font(name: &str) -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let found = std::fs::read(format!("{windir}\\Fonts\\{name}")).ok();
+    let found = stage_testkit::system_font(name);
     // Said here, once for every test that asks: each of them returns without
     // a word when this is `None`, and a suite that stood down in silence is
     // one the gate counted as having passed.

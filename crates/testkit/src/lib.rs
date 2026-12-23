@@ -193,6 +193,38 @@ pub fn diff_image(actual: &Rgba, expected: &Rgba) -> Option<Rgba> {
     Rgba::new(actual.width, actual.height, pixels)
 }
 
+/// A font this system installs, by the file name Windows gives it.
+///
+/// macOS ships Arial, Times New Roman and Courier New too, under other names
+/// and in another place. A test that looked only where Windows keeps them stood
+/// down on a machine that had them.
+pub fn system_font(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(system_font_path(name)).ok()
+}
+
+/// Where [`system_font`] looks, whether or not it is there.
+pub fn system_font_path(name: &str) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        let (family, cut) = match name.trim_end_matches(".ttf") {
+            "arial" => ("Arial", ""),
+            "arialbd" => ("Arial", " Bold"),
+            "ariali" => ("Arial", " Italic"),
+            "arialbi" => ("Arial", " Bold Italic"),
+            "times" => ("Times New Roman", ""),
+            "timesbd" => ("Times New Roman", " Bold"),
+            "timesi" => ("Times New Roman", " Italic"),
+            "timesbi" => ("Times New Roman", " Bold Italic"),
+            "cour" => ("Courier New", ""),
+            "courbd" => ("Courier New", " Bold"),
+            other => (other, ""),
+        };
+        return PathBuf::from("/System/Library/Fonts/Supplemental")
+            .join(format!("{family}{cut}.ttf"));
+    }
+    let windows = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
+    PathBuf::from(windows).join("Fonts").join(name)
+}
+
 /// The repository root, derived from this crate's manifest location.
 pub fn workspace_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))

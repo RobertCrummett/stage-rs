@@ -15,8 +15,7 @@ use stage_text::{Cut, Font, FontChain, Role};
 
 /// The system's Arial, or `None` where there is not one.
 fn faces() -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    std::fs::read(format!("{windir}/Fonts/arial.ttf")).ok()
+    stage_testkit::system_font("arial.ttf")
 }
 
 /// Lays a slide out, or `None` without a font.
@@ -185,10 +184,8 @@ fn a_run_stops_where_the_style_changes() {
 /// managed to pass with the box at sixty per cent of the width it was checking.
 #[test]
 fn a_line_breaks_on_the_ligated_width() {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
-    let Some(face) = ["calibri.ttf", "constan.ttf"]
-        .into_iter()
-        .find_map(|name| std::fs::read(format!("{windir}/Fonts/{name}")).ok())
+    let Some(face) =
+        ["calibri.ttf", "constan.ttf"].into_iter().find_map(stage_testkit::system_font)
     else {
         stage_testkit::skip("no font with Latin ligatures on this machine");
         return;
