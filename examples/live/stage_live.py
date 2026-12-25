@@ -25,7 +25,8 @@ A solver looks like this::
         if live.should_stop():
             break
 
-Run it from a deck with `Program::new("python").arg("solver.py")`.
+Run it from a deck with `Program::new("python").arg("solver.py")`
+-- `"python3"` on a Mac, which has no `python`.
 """
 
 import os

@@ -1075,10 +1075,17 @@ fn root_for(exe: Option<&Path>, manifest_dir: Option<&str>) -> PathBuf {
 /// A directory named `target` is not enough on its own — a deck about targets
 /// could have one — so it also has to be the child of a directory holding a
 /// `Cargo.toml`, which is what makes it Cargo's.
+///
+/// Nor is the name needed. `CARGO_TARGET_DIR` puts the build anywhere, under
+/// any name, and a deck run from there looked for its figures beside its own
+/// executable. Cargo signs every build directory it makes, and the signature
+/// is what is read.
 fn in_cargo_target(directory: &Path) -> bool {
     directory.ancestors().any(|ancestor| {
-        ancestor.file_name().is_some_and(|name| name == "target")
-            && ancestor.parent().is_some_and(|parent| parent.join("Cargo.toml").is_file())
+        (ancestor.file_name().is_some_and(|name| name == "target")
+            && ancestor.parent().is_some_and(|parent| parent.join("Cargo.toml").is_file()))
+            || std::fs::read_to_string(ancestor.join("CACHEDIR.TAG"))
+                .is_ok_and(|tag| tag.contains("created by cargo"))
     })
 }
 
@@ -1162,6 +1169,20 @@ mod tests {
         assert!(in_cargo_target(&root.join("target").join("debug")));
         // A directory that merely happens to be called `target` is not.
         assert!(!in_cargo_target(Path::new("/some/where/target/debug")));
+
+        // `CARGO_TARGET_DIR`: any name, signed by cargo. Another program's
+        // cache is signed too, and is not a build.
+        let elsewhere = std::env::temp_dir().join(format!("stage-builds-{}", std::process::id()));
+        std::fs::create_dir_all(elsewhere.join("debug")).expect("a directory");
+        let tag = elsewhere.join("CACHEDIR.TAG");
+        assert!(!in_cargo_target(&elsewhere.join("debug")));
+        std::fs::write(&tag, "# This file is a cache directory tag created by restic.")
+            .expect("a tag");
+        assert!(!in_cargo_target(&elsewhere.join("debug")));
+        std::fs::write(&tag, "# This file is a cache directory tag created by cargo.")
+            .expect("a tag");
+        assert!(in_cargo_target(&elsewhere.join("debug")));
+        let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
     #[test]

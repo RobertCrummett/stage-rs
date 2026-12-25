@@ -128,21 +128,19 @@ fn a_held_executable_is_moved_aside_rather_than_failing_the_build() {
 
 /// The engine is found from this test binary's own location, not from a guess.
 ///
-/// `stage` sits in `target/<profile>/` and its rlibs in `target/<profile>/deps`,
+/// `stage` sits in `target/<profile>/` with its rlibs in a directory below,
 /// whichever profile built it. Guessing "release" would silently build a deck
 /// against a different engine than the one the tool came from.
 #[test]
 fn the_engine_is_found_beside_whatever_is_running() {
     let exe = std::env::current_exe().expect("a test binary knows where it is");
-    let deps = exe.parent().expect("in a directory");
-    assert!(
-        std::fs::read_dir(deps)
-            .expect("readable")
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with("libstage-")),
-        "no libstage-* beside {}, so this test proves nothing",
-        deps.display()
-    );
+    let engine = stage::toolchain::engine().expect("this test was linked against one");
+    assert!(engine.rlib.is_file(), "{engine:?}");
+    // In the profile directory this test is in, and not some other build's.
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().expect("cargo's own directory");
+    let within = exe.strip_prefix(target).expect("a test binary is inside it");
+    let profile = target.join(within.components().next().expect("and in a profile"));
+    assert!(engine.rlib.starts_with(&profile), "{engine:?} is not in {}", profile.display());
     // And the same walk the toolchain does finds a workspace from here.
     assert!(
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates")).is_dir(),

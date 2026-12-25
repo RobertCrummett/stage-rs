@@ -53,37 +53,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where cargo put the rlibs this test was linked against.
-///
-/// Derived from the test binary's own location rather than from a profile name:
-/// this file has no way to know whether it is being run under `debug`,
-/// `release`, or a custom profile, and guessing wrong would make the test pass
-/// by finding nothing.
-fn deps() -> PathBuf {
-    let exe = std::env::current_exe().expect("a test binary knows where it is");
-    exe.parent().expect("and it is in a directory").to_path_buf()
-}
+use stage::toolchain::Engine;
 
-/// The `stage` rlib to build the decks against.
-///
-/// Newest wins. A `deps` directory accumulates rlibs from previous builds with
-/// different metadata hashes, and `--extern stage` with no path refuses to
-/// choose between them — the same ambiguity a person hits running the command
-/// from the README after a dependency changes.
-fn stage_rlib(deps: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(deps).ok()? {
-        let path = entry.ok()?.path();
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        if !(name.starts_with("libstage-") && name.ends_with(".rlib")) {
-            continue;
-        }
-        let when = path.metadata().ok()?.modified().ok()?;
-        if best.as_ref().is_none_or(|(seen, _)| when > *seen) {
-            best = Some((when, path));
-        }
-    }
-    best.map(|(_, path)| path)
+/// The engine this test was built beside, found the way `stage` finds it.
+fn engine() -> Engine {
+    stage::toolchain::engine().unwrap_or_else(|why| panic!("{why}, so this asserted nothing"))
 }
 
 /// Every `.rs` file directly inside `examples/`.
@@ -106,10 +80,7 @@ fn decks() -> Vec<PathBuf> {
 
 #[test]
 fn every_example_deck_still_type_checks() {
-    let deps = deps();
-    let Some(rlib) = stage_rlib(&deps) else {
-        panic!("no libstage-*.rlib in {}, so this asserted nothing", deps.display());
-    };
+    let engine = engine();
     let out = std::env::temp_dir().join("stage-deck-compile-check");
     std::fs::create_dir_all(&out).expect("a temporary directory to throw metadata into");
 
@@ -120,10 +91,7 @@ fn every_example_deck_still_type_checks() {
         let started = std::time::Instant::now();
         let output = Command::new("rustc")
             .args(["--edition", "2024", "--emit", "metadata"])
-            .arg("-L")
-            .arg(format!("dependency={}", deps.display()))
-            .arg("--extern")
-            .arg(format!("stage={}", rlib.display()))
+            .args(engine.link_arguments())
             .arg("--out-dir")
             .arg(&out)
             .arg(deck)
@@ -171,17 +139,14 @@ fn out_of_the_way() -> PathBuf {
 /// falls back to it for an executable in a `target` directory. Under `cargo
 /// test` that variable is inherited and names *this* crate, so it is set here
 /// to what a single-file deck's directory actually is.
-fn built_here(deps: &Path, rlib: &Path, deck: &Path) -> Command {
+fn built_here(engine: &Engine, deck: &Path) -> Command {
     let mut rustc = Command::new("rustc");
     rustc
         .env("CARGO_MANIFEST_DIR", examples())
         // Unoptimised: this builds every deck in `examples/` and runs each,
         // and a deck's own code is structure-building rather than arithmetic.
         .args(["--edition", "2024", "-Copt-level=0"])
-        .arg("-L")
-        .arg(format!("dependency={}", deps.display()))
-        .arg("--extern")
-        .arg(format!("stage={}", rlib.display()))
+        .args(engine.link_arguments())
         .arg("--out-dir")
         .arg(out_of_the_way())
         .arg(deck);
@@ -199,16 +164,13 @@ fn every_example_deck_runs_and_reports_nothing_wrong() {
     // Twenty seconds for the whole set, against a fifth of a second each for
     // the type-check above. Both are kept: the fast one runs anywhere, and
     // this one needs the fonts.
-    let deps = deps();
-    let Some(rlib) = stage_rlib(&deps) else {
-        panic!("no libstage-*.rlib in {}, so this asserted nothing", deps.display());
-    };
+    let engine = engine();
     let out = out_of_the_way();
     std::fs::create_dir_all(&out).expect("a directory under cargo's own to build into");
 
     for deck in &decks() {
         let stem = deck.file_stem().expect("a deck has a name").to_string_lossy().into_owned();
-        let built = built_here(&deps, &rlib, deck)
+        let built = built_here(&engine, deck)
             .output()
             .expect("rustc built this test, so rustc is on the path");
         assert!(

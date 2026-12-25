@@ -59,11 +59,16 @@ rustc --edition 2024 -O \
     --out-dir . talk.rs
 ```
 
-`stage build` is that command with the hash looked up for you. Nothing else:
+That is the shape of it up to Rust 1.99. Since 1.100 cargo keeps each crate's
+library in a directory of its own, `target/release/build/<crate>/<hash>/out`, and
+the command needs a `-L dependency=` for every one of them. `stage build` prints
+the whole command it runs, which is the one to copy.
+
+`stage build` is that command with the paths looked up for you. Nothing else:
 no manifest, no lock file, no dependency resolution, nothing cached. It takes
 about a second for a whole deck.
 
-The hash is why it exists. A `deps` directory accumulates rlibs from previous
+The paths are why it exists. A target directory accumulates rlibs from previous
 builds of the engine, and `--extern stage` with no path of its own refuses to
 choose between them:
 
@@ -846,6 +851,8 @@ plot().image_on("Figures/map.png", extent(0.0, 0.0, 6.0, 3.0), "ground")
 Program::new("python").arg("explore.py").follows_pointer()
 ```
 
+(On a Mac the command is `python3`; there is no `python`.)
+
 It is then sent the place on `ground`, in the map's own units, whenever that
 changes. `.grabs("ground")` gives it the drags and clicks that begin there, and
 `.wheels("ground")` the shift-wheel. If the program draws its own mark for the
@@ -1551,7 +1558,7 @@ answer you want is "put it *there*", ctrl-`E` and drag it:
 
 ### `multiple candidates for rlib dependency 'stage' found`
 
-`target/release/deps` is holding two builds of the engine. `cargo build` writes
+`target/release` is holding two builds of the engine. `cargo build` writes
 a new `libstage-<hash>.rlib` and does not remove the old one, and `--extern stage`
 with no path of its own cannot choose between them.
 
@@ -1559,15 +1566,8 @@ with no path of its own cannot choose between them.
 path, so there is nothing for `rustc` to choose between. You will only meet the
 error if you write the `rustc` command yourself with a bare `--extern stage`.
 
-The fix then is to delete the older pair:
-
-```sh
-ls -t target/release/deps/libstage-*.rlib | tail -n +2 | xargs rm -f
-ls -t target/release/deps/libstage-*.rmeta | tail -n +2 | xargs rm -f
-```
-
-Both files, not just the `.rlib` — `rustc` reports the same error again for the
-`.rmeta` if only one is removed.
+The fix then is to name the library, `--extern stage=<path>`, as the command
+`stage build` prints does.
 
 `check` is the verb to reach for. It is everything that can be known about a
 deck without standing up:

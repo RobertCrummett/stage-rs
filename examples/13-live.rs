@@ -22,7 +22,8 @@
 //!
 //! where `my_solver.py` imports that client and calls
 //! `live.series("residual", ..)`, `live.scalar("misfit", ..)` and
-//! `live.text("verdict", ..)`. `examples/demo/solver.py` is one to copy.
+//! `live.text("verdict", ..)`. `examples/demo/solver.py` is one to copy. On a
+//! Mac the command is `python3`; there is no `python`.
 
 use stage::prelude::*;
 

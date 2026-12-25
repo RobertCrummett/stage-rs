@@ -236,6 +236,9 @@ fn live_data() -> Content {
     ]
 }
 
+/// What Python is called here: a Mac has `python3` and no `python`.
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 /// The deck.
 pub fn deck() -> Deck {
     Deck::new()
@@ -249,7 +252,7 @@ pub fn deck() -> Deck {
             // Found beside the deck rather than in the working directory, for
             // the reason §28 gives about never assuming where a talk is run
             // from.
-            Program::new("python")
+            Program::new(PYTHON)
                 .arg(deck_root!().join("solver.py").to_string_lossy().into_owned())
                 .directory(deck_root!()),
         )

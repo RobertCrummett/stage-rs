@@ -8,7 +8,7 @@
 //! error about the *engine* rather than about the deck:
 //!
 //! ```text
-//! rustc --edition 2024 -Copt-level=2 -L dependency=target/release/deps \
+//! rustc --edition 2024 -Copt-level=2 -L dependency=<where cargo put the rlibs> \
 //!       --extern stage=<rlib> --out-dir . talk.rs
 //! ```
 //!
@@ -24,7 +24,9 @@
 //!
 //! # What it knows that a hand-typed command does not
 //!
-//! - **Which `libstage` to use.** A `deps` directory accumulates rlibs from
+//! - **Where cargo put the engine**, which is cargo's own business and moved in
+//!   Rust 1.100: see [`Engine`].
+//! - **Which `libstage` to use.** A target directory accumulates rlibs from
 //!   previous builds, and `--extern stage` with no path refuses to choose
 //!   between them — `error[E0464]: multiple candidates` — which is a failure to
 //!   compile a deck that has nothing wrong with it. This passes the newest by
@@ -152,15 +154,9 @@ pub fn build_universal(source: &Path) -> Result<PathBuf, Failure> {
                 .to_string(),
         ));
     }
-    let deps = engine_deps().map_err(Failure::Setup)?;
-    let rlib = newest(&deps, "rlib").ok_or_else(|| {
-        Failure::Setup(format!(
-            "no libstage-*.rlib in {}; run `cargo build --release`",
-            deps.display()
-        ))
-    })?;
+    let rlib = engine().map_err(Failure::Setup)?.rlib;
     let (Some(workspace), Some(target_dir)) =
-        (workspace_of(&rlib), rlib.parent().and_then(Path::parent).and_then(Path::parent))
+        (workspace_of(&rlib), profile_dir(&rlib).and_then(Path::parent))
     else {
         return Err(Failure::Setup("this tool cannot tell where its workspace is".to_string()));
     };
@@ -194,17 +190,16 @@ pub fn build_universal(source: &Path) -> Result<PathBuf, Failure> {
                  installed, `rustup target add {triple}` installs it"
             )));
         }
-        let deps = target_dir.join(triple).join("release").join("deps");
-        let rlib = newest(&deps, "rlib")
-            .ok_or_else(|| Failure::Engine(format!("no libstage-*.rlib in {}", deps.display())))?;
+        let profile = target_dir.join(triple).join("release");
+        let engine = Engine::newest_in(&profile).ok_or_else(|| {
+            Failure::Engine(format!("no libstage-*.rlib under {}", profile.display()))
+        })?;
         let slice = out_dir.join(format!("{stem}.{triple}"));
         let mut rustc = Command::new("rustc");
         oldest_mac(&mut rustc);
         let output = rustc
-            .args(["--edition", "2024", "-Copt-level=2", "--target", triple, "-L"])
-            .arg(format!("dependency={}", deps.display()))
-            .arg("--extern")
-            .arg(format!("stage={}", rlib.display()))
+            .args(["--edition", "2024", "-Copt-level=2", "--target", triple])
+            .args(engine.link_arguments())
             .arg("-o")
             .arg(&slice)
             .arg(source)
@@ -273,21 +268,12 @@ pub fn build_with(source: &Path, extra: &[String], optimise: bool) -> Result<Pat
         return Err(Failure::Setup(format!("{}: a deck is a .rs file", source.display())));
     }
 
-    let deps = engine_deps().map_err(Failure::Setup)?;
-    let missing = || {
-        Failure::Setup(format!(
-            "no libstage-*.rlib in {}\n  the engine has not been built here; \
-             run `cargo build --release`",
-            deps.display()
-        ))
-    };
-    let mut rlib = newest(&deps, "rlib").ok_or_else(missing)?;
+    let mut engine = engine().map_err(Failure::Setup)?;
     // A deck is never built against an engine older than the engine's own
     // sources: see `bring_up_to_date`, and `staleness` for what it cost when
     // this was a warning.
-    if staleness(&rlib).is_some() {
-        bring_up_to_date(&rlib)?;
-        rlib = newest(&deps, "rlib").ok_or_else(missing)?;
+    if staleness(&engine.rlib).is_some() {
+        engine = bring_up_to_date(&engine.rlib)?;
     }
 
     // Beside the source: that is where `deck_root!()` looks for assets, and the
@@ -312,18 +298,9 @@ pub fn build_with(source: &Path, extra: &[String], optimise: bool) -> Result<Pat
     // `-L dependency=<deps>` and whatever `extra` carried, so the command it
     // printed was not the command it ran and could not be pasted into a shell to
     // reproduce anything. A line that is nearly right is worse than none.
-    let mut args: Vec<std::ffi::OsString> = vec![
-        "--edition".into(),
-        "2024".into(),
-        level.into(),
-        "-L".into(),
-        format!("dependency={}", deps.display()).into(),
-        "--extern".into(),
-        format!("stage={}", rlib.display()).into(),
-        "--out-dir".into(),
-        out_dir.clone().into(),
-        source.into(),
-    ];
+    let mut args: Vec<std::ffi::OsString> = vec!["--edition".into(), "2024".into(), level.into()];
+    args.extend(engine.link_arguments());
+    args.extend(["--out-dir".into(), out_dir.clone().into(), source.into()]);
     // The C runtime inside the executable rather than beside it. Linked the
     // default way, a deck imports `VCRUNTIME140.dll`, which is the Visual C++
     // redistributable and not part of Windows: a conference laptop that has
@@ -495,58 +472,147 @@ pub fn run(source: &Path, args: &[String]) -> i32 {
     }
 }
 
-/// Where this tool's own rlibs are.
+/// The engine as cargo left it on disk: the library a deck names, and the
+/// directories holding the crates that library was built from.
 ///
-/// Derived from the executable rather than from a profile name or an
-/// environment variable: `stage` sits in `target/<profile>/` and its
-/// dependencies in `target/<profile>/deps/`, whichever profile built it. A
-/// guess at "release" would silently build a deck against the wrong engine.
-fn engine_deps() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("cannot find this tool's own location: {e}"))?;
-    let beside = exe.parent().ok_or_else(|| "this tool is not in a directory".to_string())?;
-    // `stage` sits in `target/<profile>/` with its rlibs in `deps` beside it.
-    // A *test* binary is already inside that `deps`, which is why this looks at
-    // the directory's own name rather than always descending: without it every
-    // test of this module fails looking for `deps/deps`.
-    let deps = if beside.file_name().is_some_and(|name| name == "deps") {
-        beside.to_path_buf()
-    } else {
-        beside.join("deps")
-    };
-    if !deps.is_dir() {
-        return Err(format!(
-            "no deps directory beside {}\n  a deck is built against the engine's \
-             rlibs, which live in target/<profile>/deps",
-            exe.display()
-        ));
-    }
-    Ok(deps)
+/// # Two layouts
+///
+/// Until Rust 1.100 every rlib of a profile sat in one directory:
+///
+/// ```text
+/// target/release/deps/libstage-<hash>.rlib
+/// target/release/deps/libstage_core-<hash>.rlib
+/// ```
+///
+/// From 1.100 each crate has a directory of its own:
+///
+/// ```text
+/// target/release/build/stage/<hash>/out/libstage-<hash>.rlib
+/// target/release/build/stage-core/<hash>/out/libstage_core-<hash>.rlib
+/// ```
+///
+/// Cargo says the layout is internal and may change again. Its JSON messages
+/// are the supported way to ask, and asking is a run of cargo on every deck
+/// build, which this tool otherwise avoids; so both layouts are looked for, and
+/// a third would be reported as an engine that is not there.
+///
+/// A target directory used by two toolchains holds both at once. The newest
+/// library wins whichever layout it is in, and brings its own layout's
+/// directories with it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Engine {
+    /// The library a deck is linked against.
+    pub rlib: PathBuf,
+    /// Every directory `rustc` has to search for what that library depends on.
+    pub search: Vec<PathBuf>,
 }
 
-/// The newest `libstage-*.<kind>` in a directory.
-///
-/// Newest by modification time, which is what cargo wrote last. The alternative
-/// — deleting the others, as an earlier shell script did — takes files away from
-/// somebody who may be bisecting with them.
-fn newest(deps: &Path, kind: &str) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(deps).ok()?.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-            continue;
+impl Engine {
+    /// The most recently built engine in a profile directory
+    /// (`target/<profile>`), or `None` if none has been built there.
+    ///
+    /// Newest by modification time, which is what cargo wrote last. The
+    /// alternative -- deleting the others, as an earlier shell script did --
+    /// takes files away from somebody who may be bisecting with them.
+    #[must_use]
+    pub fn newest_in(profile: &Path) -> Option<Self> {
+        let deps = profile.join("deps");
+        let own: Vec<PathBuf> = subdirectories(&profile.join("build"))
+            .iter()
+            .flat_map(|package| subdirectories(package))
+            .map(|unit| unit.join("out"))
+            .collect();
+
+        let rlib = std::iter::once(&deps)
+            .chain(&own)
+            .flat_map(|directory| libraries(directory))
+            .filter(|path| {
+                path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("libstage-"))
+            })
+            .filter_map(|path| Some((path.metadata().and_then(|m| m.modified()).ok()?, path)))
+            .max_by_key(|(when, _)| *when)
+            .map(|(_, path)| path)?;
+
+        // `rustc` picks each dependency by the hash recorded in the library
+        // that wants it, so directories left over from an earlier build are
+        // searched and not used.
+        let search = if rlib.parent() == Some(&deps) {
+            vec![deps]
+        } else {
+            own.into_iter().filter(|directory| !libraries(directory).is_empty()).collect()
         };
-        if !(name.starts_with("libstage-") && name.ends_with(kind)) {
-            continue;
-        }
-        let Ok(when) = path.metadata().and_then(|meta| meta.modified()) else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|(seen, _)| when > *seen) {
-            best = Some((when, path));
-        }
+        Some(Self { rlib, search })
     }
-    best.map(|(_, path)| path)
+
+    /// What `rustc` has to be told to link a deck against this engine.
+    #[must_use]
+    pub fn link_arguments(&self) -> Vec<std::ffi::OsString> {
+        let mut arguments = Vec::new();
+        for directory in &self.search {
+            arguments.push("-L".into());
+            arguments.push(format!("dependency={}", directory.display()).into());
+        }
+        arguments.push("--extern".into());
+        arguments.push(format!("stage={}", self.rlib.display()).into());
+        arguments
+    }
+}
+
+/// The directories directly inside one, in name order so that the command they
+/// end up in is the same from one build to the next.
+fn subdirectories(at: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(at) else { return Vec::new() };
+    let mut found: Vec<PathBuf> =
+        entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    found.sort();
+    found
+}
+
+/// The `.rlib` files directly inside a directory.
+fn libraries(at: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(at) else { return Vec::new() };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rlib"))
+        .collect()
+}
+
+/// The engine built alongside whatever is running.
+///
+/// Derived from the executable rather than from a profile name or an
+/// environment variable: `stage` sits in `target/<profile>/`, whichever profile
+/// built it, and a guess at "release" would silently build a deck against the
+/// wrong engine. A *test* binary is further in -- `deps/` in one layout,
+/// `build/stage/<hash>/out/` in the other -- so this climbs until it is standing
+/// in a directory with an engine in it, and no further than either needs.
+///
+/// # Errors
+///
+/// When there is no engine there, in a sentence that says how to build one.
+pub fn engine() -> Result<Engine, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot find this tool's own location: {e}"))?;
+    exe.ancestors().skip(1).take(5).find_map(Engine::newest_in).ok_or_else(|| {
+        format!(
+            "no engine beside {}\n  a deck is built against the engine's own library, \
+             libstage-*.rlib, which is not here; run `cargo build --release` in its repository",
+            exe.display()
+        )
+    })
+}
+
+/// The profile directory a library is in: `target/<profile>`, from either of
+/// the places [`Engine`] finds one.
+fn profile_dir(rlib: &Path) -> Option<&Path> {
+    let holding = rlib.parent()?;
+    if holding.file_name()? == "out" {
+        // `<profile>/build/<package>/<hash>/out`.
+        holding.ancestors().nth(4)
+    } else {
+        // `<profile>/deps`.
+        holding.parent()
+    }
 }
 
 /// Complains if the engine's sources are newer than the engine.
@@ -603,7 +669,7 @@ fn staleness(rlib: &Path) -> Option<String> {
 ///
 /// Cargo's output goes straight to the terminal: it is fifteen seconds, and
 /// fifteen seconds of nothing looks like a hang.
-fn bring_up_to_date(rlib: &Path) -> Result<(), Failure> {
+fn bring_up_to_date(rlib: &Path) -> Result<Engine, Failure> {
     let command_line = rebuild_command(rlib);
     let refused = |why: String| {
         Failure::Engine(format!(
@@ -612,8 +678,8 @@ fn bring_up_to_date(rlib: &Path) -> Result<(), Failure> {
              Run `{command_line}` and see what it says; the deck has not been built."
         ))
     };
-    let (Some(workspace), Some(target)) =
-        (workspace_of(rlib), rlib.parent().and_then(Path::parent).and_then(Path::parent))
+    let (Some(workspace), Some(profile), Some(target)) =
+        (workspace_of(rlib), profile_dir(rlib), profile_dir(rlib).and_then(Path::parent))
     else {
         return Err(refused("This tool cannot tell where its workspace is.".to_string()));
     };
@@ -658,9 +724,9 @@ fn bring_up_to_date(rlib: &Path) -> Result<(), Failure> {
     // Asked again rather than assumed. A build that succeeded and left the
     // library older than its sources has built something else -- and saying
     // "rebuilt" over a stale engine is the failure this exists to end.
-    match newest(rlib.parent().unwrap_or(Path::new(".")), "rlib").and_then(|now| staleness(&now)) {
-        None => Ok(()),
-        Some(_) => Err(refused(
+    match Engine::newest_in(profile) {
+        Some(engine) if staleness(&engine.rlib).is_none() => Ok(engine),
+        _ => Err(refused(
             "cargo reported success, and the library here is still older than its sources."
                 .to_string(),
         )),
@@ -673,13 +739,9 @@ fn bring_up_to_date(rlib: &Path) -> Result<(), Failure> {
 /// it has been built on; twenty is a machine under load with a cold cache.
 const ENGINE_WITHIN: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
-/// The profile directory a library is in: `debug`, `release`, or a named one.
+/// The profile a library was built with: `debug`, `release`, or a named one.
 fn profile_of(rlib: &Path) -> Option<String> {
-    // `target/<profile>/deps/libstage-*.rlib`.
-    rlib.parent()
-        .and_then(Path::parent)
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
+    Some(profile_dir(rlib)?.file_name()?.to_string_lossy().into_owned())
 }
 
 /// What a deck that is already built has to say about its own age, if
@@ -796,7 +858,7 @@ fn not_a_library_source(file: &Path) -> bool {
 /// made the engine look stale there for good: cargo, asked to rebuild, rightly
 /// had nothing to do, and every deck build was refused.
 fn inputs_listing(rlib: &Path) -> Option<PathBuf> {
-    let profile = rlib.parent()?.parent()?;
+    let profile = profile_dir(rlib)?;
     let stem = rlib.file_stem()?.to_str()?;
     // `libstage-0123456789abcdef` is the library cargo describes as `libstage`.
     let name = stem.rsplit_once('-').map_or(stem, |(name, _)| name);
@@ -1603,6 +1665,64 @@ mod tests {
         assert_eq!(rebuild_command(&rlib("release")), "cargo build --release");
         assert_eq!(rebuild_command(&rlib("debug")), "cargo build");
         assert_eq!(rebuild_command(&rlib("quick")), "cargo build --profile quick");
+        // And from where cargo puts it since Rust 1.100.
+        let rlib = |profile: &str| {
+            Path::new("target").join(profile).join("build/stage/0123/out/libstage-0123.rlib")
+        };
+        assert_eq!(rebuild_command(&rlib("release")), "cargo build --release");
+        assert_eq!(rebuild_command(&rlib("debug")), "cargo build");
+        assert_eq!(rebuild_command(&rlib("quick")), "cargo build --profile quick");
+    }
+
+    /// Cargo moved the libraries in Rust 1.100, and a target directory that two
+    /// toolchains have used holds both arrangements.
+    #[test]
+    fn the_engine_is_found_in_either_of_cargos_layouts() {
+        let root = std::env::temp_dir().join(format!("stage-layouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("target").join("release");
+        assert_eq!(Engine::newest_in(&profile), None, "nothing has been built");
+
+        let write = |path: PathBuf, minutes_ago: u64| {
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+            std::fs::write(&path, "").expect("a file");
+            let when =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(60 * minutes_ago);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(when))
+                .expect("a time");
+            path
+        };
+
+        // All in one place, with an older build beside the current one.
+        let deps = profile.join("deps");
+        write(deps.join("libstage-aaaa.rlib"), 50);
+        let old = write(deps.join("libstage-bbbb.rlib"), 40);
+        // Newer than either, and not the engine.
+        write(deps.join("libstage_core-cccc.rlib"), 1);
+        // A build script's output, which the old arrangement also keeps here.
+        write(profile.join("build/thing-dddd/out/libstage-eeee.rlib"), 1);
+        let found = Engine::newest_in(&profile).expect("an engine");
+        assert_eq!(found, Engine { rlib: old.clone(), search: vec![deps] });
+        assert_eq!(profile_dir(&old), Some(profile.as_path()));
+
+        // Then a newer cargo builds in the same target directory.
+        let build = profile.join("build");
+        let new = write(build.join("stage/ffff/out/libstage-ffff.rlib"), 5);
+        write(build.join("stage-core/0000/out/libstage_core-0000.rlib"), 6);
+        // A test binary has a directory too, with no library in it.
+        write(build.join("stage/1111/out/building-1111"), 1);
+        let found = Engine::newest_in(&profile).expect("an engine");
+        assert_eq!(found.rlib, new);
+        assert_eq!(
+            found.search,
+            vec![build.join("stage/ffff/out"), build.join("stage-core/0000/out")]
+        );
+        assert_eq!(profile_dir(&new), Some(profile.as_path()));
+        assert_eq!(found.link_arguments().len(), 6, "two directories and the library");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A library older than its sources says so, and names what it costs.

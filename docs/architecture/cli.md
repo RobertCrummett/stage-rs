@@ -19,7 +19,7 @@ several ways of getting it slightly wrong produce errors about the *engine*
 rather than about the deck. So it goes in the tool, where it can be tested.
 
 ```
-rustc --edition 2024 -Copt-level=2 -L dependency=<deps> \
+rustc --edition 2024 -Copt-level=2 -L dependency=<where cargo put the rlibs> \
       --extern stage=<rlib> --out-dir <dir> talk.rs
 ```
 
@@ -32,7 +32,7 @@ and anything the caller added.
 
 Five things it knows that a hand-typed command does not:
 
-- **Which `libstage` to use.** A `deps` directory accumulates rlibs from previous
+- **Which `libstage` to use.** A target directory accumulates rlibs from previous
   builds of the engine, and `--extern stage` with no path refuses to choose:
   `error[E0464]: multiple candidates`, which is a failure to compile a deck that
   has nothing wrong with it. The newest is passed by path — nothing is deleted,
@@ -119,13 +119,27 @@ of magnitude past the 240 ms a rebuild costs.
 ### Where the engine is found
 
 From `current_exe()`, not from a profile name or an environment variable.
-`stage` sits in `target/<profile>/` with its rlibs in `deps` beside it, whichever
+`stage` sits in `target/<profile>/` with its rlibs in directories below, whichever
 profile built it; guessing "release" would silently build a deck against a
 different engine than the tool came from.
 
-One wrinkle worth stating because it broke every test of the module: a *test*
-binary is already inside that `deps`, so the lookup checks whether its own
-directory is called `deps` before descending into one.
+Which directories is cargo's business, and it changed. Until Rust 1.100 every
+rlib was in `target/<profile>/deps`; since then each crate has its own,
+`target/<profile>/build/<crate>/<hash>/out`. This tool knew only the first, so
+with a current Rust every deck build failed with "no deps directory", on a clean
+clone, at the first command the README gives. Nobody working on it noticed,
+because their toolchains were older. Both layouts are looked for now, the newest
+library in either wins, and `rustc` is given one `-L` per directory
+(`toolchain::Engine`).
+
+Cargo calls the layout internal and offers `--message-format=json` instead. That
+is a run of cargo on every deck build, which `watch` is built to avoid, so it is
+not used; the price is that a third layout would need adding here, and would be
+reported as an engine that is not there.
+
+A *test* binary is deeper inside the target directory than `stage` is, by a
+different amount in each layout, so the lookup climbs from the executable until
+it reaches a directory with an engine in it.
 
 That is also what makes the `quick` profile (`Cargo.toml`) need no support here.
 Somebody changing the engine builds the tool with it and runs that copy —
@@ -135,7 +149,7 @@ cargo build --profile quick -p stage -p stage-cli
 target/quick/stage watch talk.rs
 ```
 
-— and the deck is built against the engine in `target/quick/deps` because that
+— and the deck is built against the engine in `target/quick` because that
 is where the tool it was asked of is standing. Rebuilding the engine after a
 one-line change to `stage-core` is 2.9 s that way against 5.6 s for `release`,
 which stays the profile a deck is *shipped* with because it is bit-reproducible
