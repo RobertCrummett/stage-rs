@@ -90,6 +90,7 @@ const SCROLL: u64 = 22;
 const OTHER_DOWN: u64 = 25;
 const OTHER_UP: u64 = 26;
 const OTHER_DRAGGED: u64 = 27;
+const GESTURE: u64 = 29;
 const MAGNIFY: u64 = 30;
 
 /// Points of trackpad travel that count as one notch of a wheel.
@@ -101,13 +102,59 @@ const MAGNIFY: u64 = 30;
 /// trackpad is the one who can say whether it feels right.
 const POINTS_PER_NOTCH: f64 = 40.0;
 
-/// Notches of wheel per unit of pinch.
+/// Notches of wheel per unit of pinch, when the fingers cannot be seen.
 ///
-/// A pinch reports how much larger it would make things: 0.01 is one per
-/// cent. It is passed on as the wheel, which zooms what is under the pointer,
-/// at a rate where a comfortable pinch zooms about as far as it would on a
-/// photograph.
+/// A pinch is meant to be followed by the fingers ([`Pinch`]). This is what is
+/// left when the system reports the pinch without them: its own number, taken
+/// as a rate.
 const NOTCHES_PER_MAGNIFICATION: f64 = 10.0;
+
+/// The two fingers of a pinch, so that the picture keeps to them: twice as far
+/// apart is twice as large, wherever in the pinch that happens.
+///
+/// `NSEvent.magnification` does not say that. Measured on a trackpad against
+/// where the fingers were, it is proportional to how far they have *moved*,
+/// about 0.01 a point, whether they began close together or far apart. Taken as
+/// a rate, as it was, the picture lagged behind the fingers as they parted from
+/// close together and ran ahead of them once they were wide.
+#[derive(Default)]
+struct Pinch {
+    /// How far apart two fingers are now, if there are exactly two.
+    apart: Option<f64>,
+    /// How far apart they were when the last of the pinch was passed on.
+    passed: Option<f64>,
+    /// This pinch has been followed by the fingers, so what the system still
+    /// reports of it once one has lifted is not a second opinion to act on.
+    followed: bool,
+}
+
+impl Pinch {
+    /// Fingers seen on the trackpad, in points. Any number but two is not a
+    /// pinch, and what follows is measured afresh.
+    fn seen(&mut self, fingers: &[NSPoint]) {
+        self.apart = match fingers {
+            [a, b] => Some((a.x - b.x).hypot(a.y - b.y)).filter(|apart| *apart >= 1.0),
+            _ => None,
+        };
+        if self.apart.is_none() {
+            self.passed = None;
+        }
+    }
+
+    /// The system reports some pinch: how many notches of wheel that is.
+    fn notches(&mut self, magnification: f64, begins: bool) -> f64 {
+        if begins {
+            (self.passed, self.followed) = (None, false);
+        }
+        let Some(apart) = self.apart else {
+            return if self.followed { 0.0 } else { magnification * NOTCHES_PER_MAGNIFICATION };
+        };
+        self.followed = true;
+        let passed = self.passed.replace(apart);
+        // The wheel's own rate, a tenth a notch (`input::Bindings`).
+        passed.map_or(0.0, |passed| (apart / passed).ln() / 1.1_f64.ln())
+    }
+}
 
 /// How to make a window: the same fields as on Windows.
 #[derive(Clone, Debug)]
@@ -186,6 +233,8 @@ pub struct Window {
     /// Whether the last movement seen was over the content, so that leaving
     /// it is said once (`PlatformEvent::PointerLeft`).
     pointer_inside: bool,
+    /// Where the fingers of a pinch are.
+    pinch: Pinch,
     windowed: Option<Windowed>,
 }
 
@@ -473,6 +522,10 @@ impl Window {
 
             let view = send!(Id; window, b"contentView\0");
             send!((); view, b"setWantsLayer:\0", YES => Bool);
+            // Where the fingers are on a trackpad, for a pinch to follow them:
+            // `NSTouchTypeMaskIndirect`.
+            send!((); view, b"setAllowedTouchTypes:\0", 1 << 1 => u64);
+            send!((); view, b"setAcceptsTouchEvents:\0", YES => Bool);
             let layer = send!(Id; view, b"layer\0");
             let black = send!(Id; objc::class(b"NSColor\0"), b"blackColor\0");
             let black = send!(Id; black, b"CGColor\0");
@@ -513,6 +566,7 @@ impl Window {
             pointer_cursor_scale: 0.0,
             showing_pointer: false,
             pointer_inside: false,
+            pinch: Pinch::default(),
             windowed: None,
         };
         made.scale = made.scale_factor();
@@ -860,6 +914,9 @@ impl Window {
         // event types that have it.
         unsafe {
             let kind = send!(u64; event, b"type\0");
+            if kind == GESTURE || kind == MAGNIFY {
+                self.pinch.seen(&fingers(event));
+            }
             let ours = send!(Id; event, b"window\0") == self.window;
             let modifiers = keys::modifiers_for(send!(u64; event, b"modifierFlags\0"));
             match kind {
@@ -940,9 +997,11 @@ impl Window {
                     false
                 }
                 MAGNIFY if ours => {
-                    let pinch = send!(CGFloat; event, b"magnification\0");
-                    if pinch != 0.0 {
-                        let delta = (pinch * NOTCHES_PER_MAGNIFICATION) as f32;
+                    let magnification = send!(CGFloat; event, b"magnification\0");
+                    // `NSEventPhaseBegan`.
+                    let begins = send!(u64; event, b"phase\0") & 1 != 0;
+                    let delta = self.pinch.notches(magnification, begins) as f32;
+                    if delta != 0.0 {
                         events
                             .push(PlatformEvent::MouseWheel { delta, modifiers: Modifiers::NONE });
                     }
@@ -1279,6 +1338,34 @@ fn cursor_from(sprite: &crate::Sprite, scale: f64) -> Id {
     }
 }
 
+/// Where the fingers on the trackpad are, in points on the trackpad.
+///
+/// # Safety
+///
+/// `event` must be a live `NSEvent` of a gesture: any other kind raises.
+unsafe fn fingers(event: Id) -> Vec<NSPoint> {
+    /// `NSTouchPhaseTouching`: began, moved or stationary.
+    const TOUCHING: u64 = 0b111;
+    // SAFETY: documented queries on a gesture event and on the touches it
+    // holds, which live as long as it does.
+    unsafe {
+        let touches =
+            send!(Id; event, b"touchesMatchingPhase:inView:\0", TOUCHING => u64, NIL => Id);
+        if touches.is_null() {
+            return Vec::new();
+        }
+        let all = send!(Id; touches, b"allObjects\0");
+        (0..send!(usize; all, b"count\0"))
+            .map(|n| {
+                let touch = send!(Id; all, b"objectAtIndex:\0", n => usize);
+                let at = send!(NSPoint; touch, b"normalizedPosition\0");
+                let pad = send!(NSSize; touch, b"deviceSize\0");
+                NSPoint { x: at.x * pad.width, y: at.y * pad.height }
+            })
+            .collect()
+    }
+}
+
 /// The size of a cursor's picture and its hot spot, in points; `None` for nil.
 ///
 /// # Safety
@@ -1294,5 +1381,59 @@ unsafe fn cursor_size(cursor: Id) -> Option<(NSSize, NSPoint)> {
         let hot = send!(NSPoint; cursor, b"hotSpot\0");
         let size = send!(NSSize; image, b"size\0");
         Some((size, hot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NSPoint, Pinch};
+
+    /// How much larger a pinch through these distances makes the picture.
+    fn pinched(apart: &[f64]) -> f64 {
+        let mut pinch = Pinch::default();
+        let mut notches = 0.0;
+        for (n, apart) in apart.iter().enumerate() {
+            pinch.seen(&[NSPoint { x: 40.0, y: 30.0 }, NSPoint { x: 40.0 + apart, y: 30.0 }]);
+            // What the system says of it, which must not matter.
+            notches += pinch.notches(0.07, n == 0);
+        }
+        1.1_f64.powf(notches)
+    }
+
+    /// Twice as far apart is twice as large, from wherever the pinch began and
+    /// however many steps it came in.
+    #[test]
+    fn a_pinch_keeps_to_the_fingers() {
+        assert!((pinched(&[60.0, 120.0]) - 2.0).abs() < 1e-9);
+        assert!((pinched(&[60.0, 61.0, 75.0, 90.0, 119.0, 120.0]) - 2.0).abs() < 1e-9);
+        assert!((pinched(&[150.0, 300.0]) - 2.0).abs() < 1e-9);
+        assert!((pinched(&[240.0, 60.0]) - 0.25).abs() < 1e-9);
+        // Out and back is where it was.
+        assert!((pinched(&[60.0, 200.0, 60.0]) - 1.0).abs() < 1e-9);
+        assert!((pinched(&[60.0]) - 1.0).abs() < 1e-9, "a pinch that has only begun");
+    }
+
+    /// A finger lifted and put down elsewhere does not jump the picture, and
+    /// neither does a second pinch that begins at another width.
+    #[test]
+    fn a_finger_that_lifts_does_not_jump_the_picture() {
+        let at = |x: f64| NSPoint { x, y: 0.0 };
+        let mut pinch = Pinch::default();
+        pinch.seen(&[at(0.0), at(60.0)]);
+        assert_eq!(pinch.notches(0.01, true), 0.0);
+        pinch.seen(&[at(0.0)]);
+        assert_eq!(pinch.notches(0.05, false), 0.0, "one finger is not a pinch");
+        pinch.seen(&[at(0.0), at(250.0)]);
+        assert_eq!(pinch.notches(0.05, false), 0.0, "measured afresh");
+        pinch.seen(&[at(0.0), at(90.0)]);
+        assert_eq!(pinch.notches(0.01, true), 0.0, "a new pinch");
+    }
+
+    /// Without the fingers, the system's own number is what there is.
+    #[test]
+    fn a_pinch_with_no_fingers_reported_still_zooms() {
+        let mut pinch = Pinch::default();
+        assert!((pinch.notches(0.05, true) - 0.5).abs() < 1e-12);
+        assert!((pinch.notches(-0.05, false) + 0.5).abs() < 1e-12);
     }
 }

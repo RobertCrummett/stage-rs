@@ -440,6 +440,18 @@ written down. Replayed through `from_a_keyboard`, the laptop's record (three
 pinches, two-finger scrolls, keyboard Control with each) put all 973 wheel
 events where the hand meant them.
 
+**A pinch on a Mac keeps to the fingers.** Twice as far apart is twice as large,
+wherever in the pinch that happens, and back to where they were is the size it
+was. It is read from where the fingers are (`touchesMatchingPhase:inView:`) and
+passed on as that much wheel. It used to be `NSEvent.magnification` taken as a
+rate, and was reported from a trackpad as too slow at the start of a zoom and too
+fast at the end. Recorded beside the fingers' positions, that number is
+proportional to how far the fingers have *moved*, about 0.01 a point (a straight
+line fits with r² of 0.99 and better for nearly every pinch), so a rate made of it
+runs behind them when they begin close together and ahead once they are wide. It
+was not lag: every event was handled within 17 ms. The number is still used where
+no fingers are reported.
+
 ### Slide changes keep the presenter's camera
 
 Where the presenter put the camera, it stays: dragged aside or zoomed into, a
