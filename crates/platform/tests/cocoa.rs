@@ -404,11 +404,16 @@ mod mac {
         let covering = window.client_size();
         assert_eq!(resized, Some(covering), "the resize arrives as an ordinary event");
         assert!(covering.0 > before.0 && covering.1 > before.1, "{before:?} became {covering:?}");
+        // The shadow brings a light outline drawn over the content's edge.
+        // SAFETY: a documented getter of a live window.
+        let shadow = |window: &Window| unsafe { send!(Bool; window.native(), b"hasShadow\0") } != 0;
+        assert!(!shadow(&window), "a pale rim round the screen");
         assert!(window.set_fullscreen(true), "asking again is no change, and fine");
         assert!(window.toggle_fullscreen());
         drain(&mut window);
         assert!(!window.is_fullscreen());
         assert_eq!(window.client_size(), before, "and it comes back to its size");
+        assert!(shadow(&window), "and has its shadow again");
     }
 
     fn placement() {

@@ -582,10 +582,15 @@ impl Window {
                 });
                 send!((); application(), b"setPresentationOptions:\0", HIDE_DOCK | HIDE_MENU_BAR => u64);
                 send!((); self.window, b"setStyleMask:\0", 0u64 => u64);
+                // A window with a shadow is given a light outline with it, and
+                // the outline is drawn over the content: a pale rim round the
+                // whole screen.
+                send!((); self.window, b"setHasShadow:\0", NO => Bool);
                 send!((); self.window, b"setFrame:display:\0", whole => NSRect, YES => Bool);
             } else if let Some(windowed) = self.windowed.take() {
                 send!((); application(), b"setPresentationOptions:\0", 0u64 => u64);
                 send!((); self.window, b"setStyleMask:\0", windowed.style => u64);
+                send!((); self.window, b"setHasShadow:\0", YES => Bool);
                 send!((); self.window, b"setFrame:display:\0", windowed.frame => NSRect, YES => Bool);
             }
             if self.is_visible() {

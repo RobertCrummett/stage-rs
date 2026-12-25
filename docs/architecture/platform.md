@@ -69,6 +69,11 @@ first row of pixels to about a third in a window; full screen has no title bar
 and never had it. `titlebarSeparatorStyle` does not remove that line. The window
 keeps the system's own colour, so the bar looks as it did.
 
+**A full-screen window on a Mac has no shadow.** The window server draws a light
+outline with the shadow, about a point and a half wide and over the content, so
+a talk had a pale rim round the whole screen. A window's own pixels, read back,
+do not show it: the capture has to include the framing.
+
 **Each window registers a uniquely-named class**, serial-numbered, and
 unregisters it on drop. A shared name would fail the second registration and
 leak atoms across runs.
