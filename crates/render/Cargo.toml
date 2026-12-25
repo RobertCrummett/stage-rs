@@ -10,7 +10,6 @@ repository.workspace   = true
 name = "stage_render"
 
 [dependencies]
-stage-layout = { path = "../layout" }
 stage-math = { path = "../math" }
 stage-core  = { path = "../core" }
 stage-image = { path = "../image" }
@@ -18,6 +17,7 @@ stage-scene = { path = "../scene" }
 stage-text  = { path = "../text" }
 
 [dev-dependencies]
+stage-layout  = { path = "../layout" }
 stage-testkit = { path = "../testkit" }
 
 [lints]

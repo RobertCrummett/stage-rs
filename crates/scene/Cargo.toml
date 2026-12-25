@@ -11,10 +11,6 @@ name = "stage_scene"
 
 [dependencies]
 stage-core = { path = "../core" }
-stage-text = { path = "../text" }
-stage-image = { path = "../image" }
-stage-svg = { path = "../svg" }
-stage-math = { path = "../math" }
 
 [lints]
 workspace = true

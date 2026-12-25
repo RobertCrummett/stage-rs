@@ -10,7 +10,6 @@ repository.workspace   = true
 name = "stage_image"
 
 [dependencies]
-stage-core = { path = "../core" }
 
 [lints]
 workspace = true

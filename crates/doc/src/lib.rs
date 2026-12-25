@@ -946,6 +946,57 @@ impl TextStyle {
     }
 }
 
+/// One step of a [`Item::Path`], after the start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Segment {
+    /// A straight line to a point.
+    To(stage_core::Point),
+    /// A cubic curve: two control points, then where it ends.
+    ///
+    /// Cubic rather than quadratic because that is what fonts, SVG and this
+    /// project's own rasteriser already speak, so nothing has to convert.
+    Curve(stage_core::Point, stage_core::Point, stage_core::Point),
+    /// Lifts the pen and puts it down somewhere else, starting a new subpath.
+    ///
+    /// What lets one shape be a *figure* rather than a single stroke: the
+    /// sixteen half-turns of a coil, the two strokes of a cross, the ticks
+    /// along a bar. Without it every stroke was its own placed item, and since
+    /// `place` positions a shape by its bounding box, every deck that drew a
+    /// figure had to compute each stroke's own minimum corner and subtract it
+    /// back out -- nine lines of arithmetic that said nothing about coils.
+    Move(stage_core::Point),
+    /// Joins the current subpath's end back to its start.
+    ///
+    /// Only ever between subpaths: a close at the very end of a shape is
+    /// [`Item::Path::closed`], which came first and is how a single-stroke
+    /// shape says it.
+    Close,
+}
+
+impl Segment {
+    /// Where this segment leaves the pen, or `None` for a close, which does
+    /// not move it.
+    pub fn end(&self) -> Option<stage_core::Point> {
+        match self {
+            Self::To(at) | Self::Curve(_, _, at) | Self::Move(at) => Some(*at),
+            Self::Close => None,
+        }
+    }
+
+    /// Every point it mentions, control points included.
+    ///
+    /// Used for bounds. A curve stays inside the hull of its control points, so
+    /// a box around all of them contains the ink — larger than the true bounds
+    /// and never smaller, which is the safe direction for a frame.
+    pub fn points(&self) -> Vec<stage_core::Point> {
+        match self {
+            Self::To(at) | Self::Move(at) => vec![*at],
+            Self::Curve(a, b, at) => vec![*a, *b, *at],
+            Self::Close => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,56 +1097,5 @@ mod tests {
         assert_eq!(r.abs, Abs::inches(6.5));
         assert_eq!(r.ratio, 0.0);
         assert_eq!(r.em, 0.0);
-    }
-}
-
-/// One step of a [`Item::Path`], after the start.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Segment {
-    /// A straight line to a point.
-    To(stage_core::Point),
-    /// A cubic curve: two control points, then where it ends.
-    ///
-    /// Cubic rather than quadratic because that is what fonts, SVG and this
-    /// project's own rasteriser already speak, so nothing has to convert.
-    Curve(stage_core::Point, stage_core::Point, stage_core::Point),
-    /// Lifts the pen and puts it down somewhere else, starting a new subpath.
-    ///
-    /// What lets one shape be a *figure* rather than a single stroke: the
-    /// sixteen half-turns of a coil, the two strokes of a cross, the ticks
-    /// along a bar. Without it every stroke was its own placed item, and since
-    /// `place` positions a shape by its bounding box, every deck that drew a
-    /// figure had to compute each stroke's own minimum corner and subtract it
-    /// back out -- nine lines of arithmetic that said nothing about coils.
-    Move(stage_core::Point),
-    /// Joins the current subpath's end back to its start.
-    ///
-    /// Only ever between subpaths: a close at the very end of a shape is
-    /// [`Item::Path::closed`], which came first and is how a single-stroke
-    /// shape says it.
-    Close,
-}
-
-impl Segment {
-    /// Where this segment leaves the pen, or `None` for a close, which does
-    /// not move it.
-    pub fn end(&self) -> Option<stage_core::Point> {
-        match self {
-            Self::To(at) | Self::Curve(_, _, at) | Self::Move(at) => Some(*at),
-            Self::Close => None,
-        }
-    }
-
-    /// Every point it mentions, control points included.
-    ///
-    /// Used for bounds. A curve stays inside the hull of its control points, so
-    /// a box around all of them contains the ink — larger than the true bounds
-    /// and never smaller, which is the safe direction for a frame.
-    pub fn points(&self) -> Vec<stage_core::Point> {
-        match self {
-            Self::To(at) | Self::Move(at) => vec![*at],
-            Self::Curve(a, b, at) => vec![*a, *b, *at],
-            Self::Close => Vec::new(),
-        }
     }
 }

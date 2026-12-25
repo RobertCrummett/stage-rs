@@ -75,9 +75,6 @@ dependencies = [
 [[package]]
 name = "stage-image"
 version = "0.1.0"
-dependencies = [
- "stage-core",
-]
 
 [[package]]
 name = "stage-layout"
@@ -167,10 +164,6 @@ name = "stage-scene"
 version = "0.1.0"
 dependencies = [
  "stage-core",
- "stage-image",
- "stage-math",
- "stage-svg",
- "stage-text",
 ]
 
 [[package]]
@@ -178,7 +171,6 @@ name = "stage-svg"
 version = "0.1.0"
 dependencies = [
  "stage-core",
- "stage-image",
 ]
 
 [[package]]
