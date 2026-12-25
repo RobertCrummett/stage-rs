@@ -40,7 +40,11 @@ mod mac {
             directories: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts")],
             ..FontRequest::default()
         };
+        // A grey page. Black would hide a dark line drawn over the slide's edge,
+        // and with none at all this was white on white: the type and the
+        // equation were compared without ever being visible.
         let page = Page {
+            fill: Some(Color::rgb(90, 100, 110)),
             text: TextStyle {
                 fill: Some(Color::WHITE),
                 size: Some(Abs::pt(60.0)),

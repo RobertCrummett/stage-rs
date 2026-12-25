@@ -367,9 +367,11 @@ mod mac {
         println!(
             "   on screen: worst channel {worst} apart, {off} pixels more than 2 apart, within {where_off:?}"
         );
-        // sRGB to the display's space and back is a level or two at most;
-        // anything more is a wrong byte order, a flip or a stretch.
-        assert!(worst <= 4, "the screen does not show the frame: {worst} apart");
+        // sRGB to the display's space and back, in eight bits each way: a level
+        // or two on most screens, and up to nine in the most saturated colours
+        // on one with a wide gamut. A wrong byte order, a flip or a stretch of
+        // this pattern is a hundred and more.
+        assert!(worst <= 12, "the screen does not show the frame: {worst} apart");
     }
 
     /// How far, in points, the rounding of a window's corners reaches in.

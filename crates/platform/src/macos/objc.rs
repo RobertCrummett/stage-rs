@@ -170,6 +170,9 @@ pub const kCGBitmapByteOrderDefault: u32 = 0;
 /// `kCGImageAlphaPremultipliedLast`: alpha last, the colour already
 /// multiplied by it -- what a cursor's picture is handed over as.
 pub const kCGImageAlphaPremultipliedLast: u32 = 1;
+/// `kCGImageAlphaPremultipliedFirst`: alpha first, the colour already
+/// multiplied by it. With the 32-bit little order, memory reads B, G, R, A.
+pub const kCGImageAlphaPremultipliedFirst: u32 = 2;
 /// `kCGRenderingIntentDefault`.
 pub const kCGRenderingIntentDefault: i32 = 0;
 
@@ -198,6 +201,16 @@ unsafe extern "C" {
     pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
     pub fn CGImageGetBytesPerRow(image: CFTypeRef) -> usize;
     pub fn CGImageGetDataProvider(image: CFTypeRef) -> CFTypeRef;
+    pub fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: CFTypeRef,
+        bitmap_info: u32,
+    ) -> CFTypeRef;
+    pub fn CGContextDrawImage(context: CFTypeRef, rect: NSRect, image: CFTypeRef);
 }
 
 /// A class by name. `name` ends in a NUL.

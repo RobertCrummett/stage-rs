@@ -62,6 +62,13 @@ presentation may well want to confirm before exiting mid-talk.
 **No background brush.** The renderer owns every pixel; letting the system erase
 first causes visible flicker on resize.
 
+On a Mac the content's layer is black for the same reason, and **the title bar's
+backdrop is off** (`titlebarAppearsTransparent`). macOS 27 ends that backdrop in
+a dark line drawn over the top row of the content, which darkened the slide's
+first row of pixels to about a third in a window; full screen has no title bar
+and never had it. `titlebarSeparatorStyle` does not remove that line. The window
+keeps the system's own colour, so the bar looks as it did.
+
 **Each window registers a uniquely-named class**, serial-numbered, and
 unregisters it on drop. A shared name would fail the second registration and
 leak atoms across runs.

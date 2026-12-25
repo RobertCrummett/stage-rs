@@ -460,14 +460,23 @@ impl Window {
             let title = objc::ns_string(&config.title);
             send!((); window, b"setTitle:\0", title => Id);
             objc::release(title);
-            let black = send!(Id; objc::class(b"NSColor\0"), b"blackColor\0");
-            send!((); window, b"setBackgroundColor:\0", black => Id);
+            // The title bar's own backdrop off, and the system's window colour
+            // behind it, which looks the same but for one thing: from macOS 27
+            // the backdrop ends in a line drawn over the top row of the
+            // content, and that row is the slide's. (`titlebarSeparatorStyle`
+            // is another line, and leaves this one.) What is black before the
+            // first frame and past the edge of a resize is the content's layer.
+            send!((); window, b"setTitlebarAppearsTransparent:\0", YES => Bool);
 
             let delegate = send!(Id; send!(Id; delegate_class(), b"alloc\0"), b"init\0");
             send!((); window, b"setDelegate:\0", delegate => Id);
 
             let view = send!(Id; window, b"contentView\0");
             send!((); view, b"setWantsLayer:\0", YES => Bool);
+            let layer = send!(Id; view, b"layer\0");
+            let black = send!(Id; objc::class(b"NSColor\0"), b"blackColor\0");
+            let black = send!(Id; black, b"CGColor\0");
+            send!((); layer, b"setBackgroundColor:\0", black => Id);
 
             match config.at {
                 Some((x, y)) => {
@@ -1068,7 +1077,7 @@ impl Window {
     }
 
     /// The window as the window server composited it -- frame, title bar and
-    /// all, at the screen's scale -- as B, G, R, A rows; for the tests, which
+    /// all, at the screen's scale -- as sRGB B, G, R, A rows; for the tests, which
     /// cannot look at the screen. `None` where the system will not say.
     ///
     /// A program may read its own windows without the screen-recording
@@ -1103,21 +1112,28 @@ impl Window {
                 return None;
             }
             let (width, height) = (objc::CGImageGetWidth(image), objc::CGImageGetHeight(image));
-            let row = objc::CGImageGetBytesPerRow(image);
-            let data = objc::CGDataProviderCopyData(objc::CGImageGetDataProvider(image));
-            let pixels = (!data.is_null()).then(|| {
-                let bytes = objc::bytes_of(data);
-                let mut pixels = Vec::with_capacity(width * height * 4);
-                for y in 0..height {
-                    if let Some(line) = bytes.get(y * row..y * row + width * 4) {
-                        pixels.extend_from_slice(line);
-                    }
-                }
-                objc::CFRelease(data);
-                pixels
-            });
+            // Drawn into a buffer of a stated format rather than read as it
+            // came. What the system hands back is its own choice of bytes and
+            // of colour space, and it differs from one Mac to the next.
+            let mut pixels = vec![0u8; width * height * 4];
+            let context = objc::CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                width * 4,
+                crate::surface::srgb(),
+                objc::kCGBitmapByteOrder32Little | objc::kCGImageAlphaPremultipliedFirst,
+            );
+            if !context.is_null() {
+                let all = NSRect::new(0.0, 0.0, width as f64, height as f64);
+                objc::CGContextDrawImage(context, all, image);
+                objc::CFRelease(context);
+            }
             objc::CFRelease(image);
-            let pixels = pixels.filter(|pixels| pixels.len() == width * height * 4)?;
+            if context.is_null() {
+                return None;
+            }
             Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?, pixels))
         }
     }
